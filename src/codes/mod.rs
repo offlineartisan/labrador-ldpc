@@ -492,6 +492,115 @@ impl LDPCCode {
             rowidx: 0, colidx: 0, sub_mat_idx: 0, check: 0, sub_mat: subm, sub_mat_val: (subm & 0x3F) as usize,
         }
     }
+
+    /// Return the parity-check prototype table and permutation table for this code.
+    #[inline]
+    fn parity_tables(self) -> (&'static [[[u8; 11]; 4]; 3], &'static [[u16; 26]; 4]) {
+        match self {
+            LDPCCode::TC128 => (
+                &compact_parity_checks::TC128_H,
+                &compact_parity_checks::PHI_J_K_M128,
+            ),
+            LDPCCode::TC256 => (
+                &compact_parity_checks::TC256_H,
+                &compact_parity_checks::PHI_J_K_M128,
+            ),
+            LDPCCode::TC512 => (
+                &compact_parity_checks::TC512_H,
+                &compact_parity_checks::PHI_J_K_M128,
+            ),
+            LDPCCode::TM1280
+            | LDPCCode::TM1536
+            | LDPCCode::TM2048
+            | LDPCCode::TM5120
+            | LDPCCode::TM6144
+            | LDPCCode::TM8192 => {
+                let m = self.submatrix_size();
+                let phi = match m {
+                    128 => &compact_parity_checks::PHI_J_K_M128,
+                    256 => &compact_parity_checks::PHI_J_K_M256,
+                    512 => &compact_parity_checks::PHI_J_K_M512,
+                    1024 => &compact_parity_checks::PHI_J_K_M1024,
+                    2048 => &compact_parity_checks::PHI_J_K_M2048,
+                    4096 => &compact_parity_checks::PHI_J_K_M4096,
+                    8192 => &compact_parity_checks::PHI_J_K_M8192,
+                    _ => unreachable!(),
+                };
+                let prototype_cols = (self.n() + self.punctured_bits()) / m;
+                let prototype = match prototype_cols {
+                    5 => &compact_parity_checks::TM_R12_H,
+                    7 => &compact_parity_checks::TM_R23_H,
+                    11 => &compact_parity_checks::TM_R45_H,
+                    _ => unreachable!(),
+                };
+                (prototype, phi)
+            }
+        }
+    }
+
+    /// Visit every contiguous diagonal run `(c_local, v0, e0, len)` in prototype row `rowidx`,
+    /// in the exact edge order of `iter_paritychecks()`.
+    ///
+    /// Each run covers edges `e0..e0 + len` connecting check `rowidx * m + c_local + i`
+    /// to variable `v0 + i` for `i in 0..len`. Returns the updated edge index after the row.
+    #[inline]
+    pub(crate) fn for_each_parity_run_in_row<F>(
+        self,
+        rowidx: usize,
+        mut edge_idx: usize,
+        mut f: F,
+    ) -> usize
+    where
+        F: FnMut(usize, usize, usize, usize),
+    {
+        use self::compact_parity_checks::{HI, HP, THETA_K};
+
+        let (prototype, phi) = self.parity_tables();
+        let m = self.submatrix_size();
+        let modm = m - 1;
+        let md4 = m / 4;
+        let modmd4 = md4 - 1;
+
+        for colidx in 0..11 {
+            for sub_mat_idx in 0..3 {
+                let sub_mat = prototype[sub_mat_idx][rowidx][colidx];
+                if sub_mat == 0 {
+                    break;
+                }
+                let sub_mat_val = (sub_mat & 0x3F) as usize;
+                let v_col_base = colidx * m;
+                match sub_mat & (HP | HI) {
+                    HI => {
+                        let shift = sub_mat_val & modm;
+                        let len1 = m - shift;
+                        f(0, v_col_base + shift, edge_idx, len1);
+                        edge_idx += len1;
+                        if shift > 0 {
+                            f(len1, v_col_base, edge_idx, shift);
+                            edge_idx += shift;
+                        }
+                    }
+                    HP => {
+                        let theta = THETA_K[sub_mat_val] as usize;
+                        for q in 0..4 {
+                            let c_q = q * md4;
+                            let v_q = v_col_base + (((theta + q) & 3) * md4);
+                            let shift = (phi[q][sub_mat_val] as usize) & modmd4;
+                            let len1 = md4 - shift;
+                            f(c_q, v_q + shift, edge_idx, len1);
+                            edge_idx += len1;
+                            if shift > 0 {
+                                f(c_q + len1, v_q, edge_idx, shift);
+                                edge_idx += shift;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        edge_idx
+    }
 }
 
 #[cfg(test)]
@@ -531,6 +640,27 @@ mod tests {
             }
             assert_eq!(count, code.paritycheck_sum() as usize);
             assert_eq!(crc, crc_results[idx]);
+        }
+    }
+
+    #[test]
+    fn test_for_each_parity_run_matches_iter() {
+        for &code in &CODES {
+            let m = code.submatrix_size();
+            let num_rows = (code.n() + code.punctured_bits() - code.k()) / m;
+            let mut iter = code.iter_paritychecks();
+            let mut edge_idx = 0;
+            for rowidx in 0..num_rows {
+                let c_row_base = rowidx * m;
+                edge_idx = code.for_each_parity_run_in_row(rowidx, edge_idx, |c_local, v0, e0, len| {
+                    for i in 0..len {
+                        let expected = iter.next().expect("iterator ended early");
+                        assert_eq!((c_row_base + c_local + i, v0 + i), expected, "mismatch at edge {}", e0 + i);
+                    }
+                });
+            }
+            assert_eq!(iter.next(), None);
+            assert_eq!(edge_idx, code.paritycheck_sum() as usize);
         }
     }
 }
