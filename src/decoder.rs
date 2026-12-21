@@ -85,6 +85,82 @@ impl DecodeFrom for f64 {
     #[inline] fn hard_bit(&self) -> bool { *self < 0.0 }
 }
 
+#[inline(always)]
+fn unpack_bits(packed: &[u8], bits: &mut [u8]) {
+    for (&byte, chunk) in packed.iter().zip(bits.chunks_exact_mut(8)) {
+        chunk[0] = (byte >> 7) & 1;
+        chunk[1] = (byte >> 6) & 1;
+        chunk[2] = (byte >> 5) & 1;
+        chunk[3] = (byte >> 4) & 1;
+        chunk[4] = (byte >> 3) & 1;
+        chunk[5] = (byte >> 2) & 1;
+        chunk[6] = (byte >> 1) & 1;
+        chunk[7] = byte & 1;
+    }
+}
+
+#[inline(always)]
+fn pack_bits(bits: &[u8], packed: &mut [u8]) {
+    for (out_byte, chunk) in packed.iter_mut().zip(bits.chunks_exact(8)) {
+        *out_byte = ((chunk[0] & 1) << 7)
+            | ((chunk[1] & 1) << 6)
+            | ((chunk[2] & 1) << 5)
+            | ((chunk[3] & 1) << 4)
+            | ((chunk[4] & 1) << 3)
+            | ((chunk[5] & 1) << 2)
+            | ((chunk[6] & 1) << 1)
+            | (chunk[7] & 1);
+    }
+}
+
+#[inline(always)]
+fn pack_hard_bits<T: DecodeFrom>(va: &[T], output: &mut [u8]) {
+    for (out_byte, chunk) in output.iter_mut().zip(va.chunks_exact(8)) {
+        let b0 = if chunk[0].hard_bit() { 0x80u8 } else { 0 };
+        let b1 = if chunk[1].hard_bit() { 0x40u8 } else { 0 };
+        let b2 = if chunk[2].hard_bit() { 0x20u8 } else { 0 };
+        let b3 = if chunk[3].hard_bit() { 0x10u8 } else { 0 };
+        let b4 = if chunk[4].hard_bit() { 0x08u8 } else { 0 };
+        let b5 = if chunk[5].hard_bit() { 0x04u8 } else { 0 };
+        let b6 = if chunk[6].hard_bit() { 0x02u8 } else { 0 };
+        let b7 = if chunk[7].hard_bit() { 0x01u8 } else { 0 };
+        *out_byte = b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7;
+    }
+}
+
+#[inline(always)]
+fn unpack_lsb_bits(packed: &[u8], dst: &mut [u8]) {
+    for (&byte, chunk) in packed.iter().zip(dst.chunks_exact_mut(8)) {
+        chunk[0] = byte & 1;
+        chunk[1] = (byte >> 1) & 1;
+        chunk[2] = (byte >> 2) & 1;
+        chunk[3] = (byte >> 3) & 1;
+        chunk[4] = (byte >> 4) & 1;
+        chunk[5] = (byte >> 5) & 1;
+        chunk[6] = (byte >> 6) & 1;
+        chunk[7] = (byte >> 7) & 1;
+    }
+}
+
+#[inline(always)]
+fn pack_lsb_sgn_and_check_parity(src: &[u8], packed: &mut [u8]) -> u8 {
+    let mut any_par = 0u8;
+    for (out_byte, chunk) in packed.iter_mut().zip(src.chunks_exact(8)) {
+        *out_byte = (chunk[0] & 1)
+            | ((chunk[1] & 1) << 1)
+            | ((chunk[2] & 1) << 2)
+            | ((chunk[3] & 1) << 3)
+            | ((chunk[4] & 1) << 4)
+            | ((chunk[5] & 1) << 5)
+            | ((chunk[6] & 1) << 6)
+            | ((chunk[7] & 1) << 7);
+        any_par |= (chunk[0] | chunk[1] | chunk[2] | chunk[3]
+            | chunk[4] | chunk[5] | chunk[6] | chunk[7])
+            & 2;
+    }
+    any_par
+}
+
 impl LDPCCode {
 
     /// Get the length of [u8] required for the working area of `decode_bf`.
@@ -141,72 +217,75 @@ impl LDPCCode {
     /// bit got a majority vote; but they might still be wrong; likewise failure means not every
     /// bit got a vote but many may still have been determined correctly.
     #[allow(clippy::many_single_char_names)]
-    fn decode_erasures(self, codeword: &mut [u8], working: &mut [u8], maxiters: usize)
+    fn decode_erasures_unpacked(self, bits: &mut [u8], working: &mut [u8], maxiters: usize)
         -> (bool, usize)
     {
-        assert_eq!(codeword.len(), self.output_len());
-        assert_eq!(working.len(), self.decode_bf_working_len());
-
         let n = self.n();
         let p = self.punctured_bits();
+        let k = self.k();
+        let m = self.submatrix_size();
+        let num_rows = (n + p - k) / m;
 
-        // Working area:
-        // * The top bit 0x80 for byte 'i' is the parity bit for check 'i'.
-        // * The second and third top bits 0x60 for byte 'i' indicate the number of erased
-        //   variables connected to check 'i':
-        //   00 for no erasures, 01 for a single erasure, 11 for more than one erasure
-        // * The fourth top bit 0x10 for byte 'a' indicates whether variable 'a' is erased
-        // * The lowest four bits 0x0F for byte 'a' indicate the votes received for variable 'a',
-        //   starting at 8 for 0 votes and being incremented and decremented from there.
-
-        // Initialse working area: mark all punctured bits as erased
+        // Working area per variable:
+        // * Bit 4 (0x10): indicates whether variable is erased
+        // * Bits 0..4 (0x0F): votes received, starting at 8 for 0 votes.
         for w in &mut working[..n] { *w = 0x00 }
         for w in &mut working[n..] { *w = 0x10 }
 
-        // Also write all the punctured bits in the codeword to zero
-        for c in &mut codeword[n/8..] { *c = 0x00 }
+        let mut row_par_buf = [0u8; 2048];
+        let mut row_ecnt_buf = [0u8; 2048];
 
         // Keep track of how many bits we've fixed
         let mut bits_fixed = 0;
 
         for iter in 0..maxiters {
-            // Initialise parity and erasure counts to zero, reset votes, preserve erasure bit
+            // Reset votes, preserve erasure bit
             for w in &mut working[..] { *w = (*w & 0x10) | 0x08 }
 
-            // Compute check parity and erasure count
-            for (check, var) in self.iter_paritychecks() {
-                if working[var] & 0x10 == 0x10 {
-                    // If var is erased, update check erasure count
-                    match working[check] & 0x60 {
-                        0x00 => working[check] |= 0x20,
-                        0x20 => working[check] |= 0x40,
-                        _    => (),
-                    }
-                } else if codeword[var/8] >> (7-(var%8)) & 1 == 1 {
-                    // If var is not erased and this codeword bit is set, update check parity
-                    working[check] ^= 0x80;
-                }
-            }
+            // Process one prototype check-row block at a time so check parity & erasure counts
+            // stay in L1 cache and inner loops run over contiguous slices.
+            for rowidx in 0..num_rows {
+                let row_par = &mut row_par_buf[..m];
+                let row_ecnt = &mut row_ecnt_buf[..m];
+                for x in row_par.iter_mut() { *x = 0 }
+                for x in row_ecnt.iter_mut() { *x = 0 }
 
-            // Now accumulate votes for each erased variable
-            for (check, var) in self.iter_paritychecks() {
-                // If this variable is erased and this check has only one vote
-                if working[var] & 0x10 == 0x10 && working[check] & 0x60 == 0x20 {
-                    // Vote +1 if our parity is currently 1, -1 otherwise
-                    if working[check] & 0x80 == 0x80 {
-                        working[var] += 1;
-                    } else {
-                        working[var] -= 1;
+                // Compute check parity and erasure count for this row block
+                self.for_each_parity_run_in_row(rowidx, 0, |c_local, v0, _, len| {
+                    let bv = &bits[v0..v0 + len];
+                    let wv = &working[v0..v0 + len];
+                    let cp = &mut row_par[c_local..c_local + len];
+                    let ec = &mut row_ecnt[c_local..c_local + len];
+                    for i in 0..len {
+                        let is_erased = (wv[i] >> 4) & 1;
+                        ec[i] = ec[i].saturating_add(is_erased);
+                        cp[i] ^= bv[i] & (is_erased ^ 1);
                     }
-                }
+                });
+
+                // Accumulate votes for each erased variable connected to this row block
+                self.for_each_parity_run_in_row(rowidx, 0, |c_local, v0, _, len| {
+                    let cp = &row_par[c_local..c_local + len];
+                    let ec = &row_ecnt[c_local..c_local + len];
+                    let wv = &mut working[v0..v0 + len];
+                    for i in 0..len {
+                        if (wv[i] & 0x10) != 0 && ec[i] == 1 {
+                            if cp[i] == 1 {
+                                wv[i] = wv[i].wrapping_add(1);
+                            } else {
+                                wv[i] = wv[i].wrapping_sub(1);
+                            }
+                        }
+                    }
+                });
             }
 
             // Finally fix all bits that are erased and have a majority vote
-            for (var, working) in working[0..(n+p)].iter_mut().enumerate() {
-                if *working & 0x10 == 0x10 {
-                    if *working & 0x0F > 0x08 {
-                        codeword[var/8] |= 1<<(7-(var%8));
-                        *working &= !0x10;
+            for (b, w) in bits.iter_mut().zip(working.iter_mut()) {
+                if (*w & 0x10) != 0 {
+                    if (*w & 0x0F) > 0x08 {
+                        *b = 1;
+                        *w &= !0x10;
                     }
                     bits_fixed += 1;
                 }
@@ -220,6 +299,27 @@ impl LDPCCode {
 
         // If we finished the iteration loop then we did not succeed.
         (false, maxiters)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::many_single_char_names)]
+    fn decode_erasures(self, codeword: &mut [u8], working: &mut [u8], maxiters: usize)
+        -> (bool, usize)
+    {
+        assert_eq!(codeword.len(), self.output_len());
+        assert_eq!(working.len(), self.decode_bf_working_len());
+
+        let n = self.n();
+        let num_vars = n + self.punctured_bits();
+        let mut bits_buf = [0u8; 10240];
+        let bits = &mut bits_buf[..num_vars];
+
+        unpack_bits(&codeword[..n / 8], &mut bits[..n]);
+        for b in &mut bits[n..] { *b = 0 }
+
+        let res = self.decode_erasures_unpacked(bits, working, maxiters);
+        pack_bits(bits, codeword);
+        res
     }
 
     /// Bit flipping decoder.
@@ -244,59 +344,80 @@ impl LDPCCode {
                      working: &mut [u8], maxiters: usize)
         -> (bool, usize)
     {
-        assert_eq!(input.len(), self.n()/8, "input.len() != n/8");
+        let n = self.n();
+        let p = self.punctured_bits();
+        let k = self.k();
+        assert_eq!(input.len(), n / 8, "input.len() != n/8");
         assert_eq!(output.len(), self.output_len(), "output.len != (n+p)/8");
         assert_eq!(working.len(), self.decode_bf_working_len(), "working.len() incorrect");
 
-        output[..self.n()/8].copy_from_slice(input);
+        let num_vars = n + p;
+        let m = self.submatrix_size();
+        let num_rows = (num_vars - k) / m;
+
+        let mut bits_buf = [0u8; 10240];
+        let bits = &mut bits_buf[..num_vars];
+        unpack_bits(input, &mut bits[..n]);
+        for b in &mut bits[n..] { *b = 0 }
 
         // For punctured codes we must first try and fix all the punctured bits.
         // We run them through an erasure decoding algorithm and record how many iterations
         // it took (so we can return the total).
-        let erasure_iters = if self.punctured_bits() > 0 {
-            let (_, iters) = self.decode_erasures(output, working, maxiters);
+        let erasure_iters = if p > 0 {
+            let (_, iters) = self.decode_erasures_unpacked(bits, working, maxiters);
             iters
         } else { 0 };
 
-        // Working area: we use the top bit of the first k bytes to store that parity check,
-        // and the remaining 7 bits of the first n+p bytes to store violation count for that var.
+        let mut row_par_buf = [0u8; 2048];
 
         for iter in 0..maxiters {
             // Zero out violation counts
             for v in &mut working[..] { *v = 0 }
 
-            // Calculate the parity of each parity check
-            for (check, var) in self.iter_paritychecks() {
-                if output[var/8] >> (7-(var%8)) & 1 == 1 {
-                    working[check] ^= 0x80;
-                }
+            // For each prototype check-row block, compute check parities and accumulate
+            // violation counts into `working` over contiguous slices.
+            for rowidx in 0..num_rows {
+                let row_par = &mut row_par_buf[..m];
+                for x in row_par.iter_mut() { *x = 0 }
+
+                self.for_each_parity_run_in_row(rowidx, 0, |c_local, v0, _, len| {
+                    let bv = &bits[v0..v0 + len];
+                    let cp = &mut row_par[c_local..c_local + len];
+                    for i in 0..len {
+                        cp[i] ^= bv[i];
+                    }
+                });
+
+                self.for_each_parity_run_in_row(rowidx, 0, |c_local, v0, _, len| {
+                    let cp = &row_par[c_local..c_local + len];
+                    let vv = &mut working[v0..v0 + len];
+                    for i in 0..len {
+                        vv[i] = vv[i].wrapping_add(cp[i]);
+                    }
+                });
             }
 
-            // Count how many parity violations each variable is associated with
-            let mut max_violations = 0;
-            for (check, var) in self.iter_paritychecks() {
-                if working[check] & 0x80 == 0x80 {
-                    // Unless we have more than 127 checks for a single variable, this
-                    // can't overflow into the parity bit. And we don't have that.
-                    working[var] += 1;
-                    if working[var] & 0x7F > max_violations {
-                        max_violations = working[var] & 0x7F;
-                    }
+            let mut max_violations = 0u8;
+            for &v in working.iter() {
+                if v > max_violations {
+                    max_violations = v;
                 }
             }
 
             if max_violations == 0 {
+                pack_bits(bits, output);
                 return (true, iter + erasure_iters);
             } else {
                 // Flip all the bits that have the maximum number of violations
-                for (var, violations) in working.iter().enumerate() {
-                    if *violations & 0x7F == max_violations {
-                        output[var/8] ^= 1<<(7-(var%8));
+                for (b, &violations) in bits.iter_mut().zip(working.iter()) {
+                    if violations == max_violations {
+                        *b ^= 1;
                     }
                 }
             }
         }
 
+        pack_bits(bits, output);
         (false, maxiters + erasure_iters)
     }
 
@@ -352,125 +473,166 @@ impl LDPCCode {
         let n = self.n();
         let k = self.k();
         let p = self.punctured_bits();
+        let num_edges = self.paritycheck_sum() as usize;
+        let num_vars = n + p;
+        let num_checks = num_vars - k;
+        let m = self.submatrix_size();
+        let num_rows = num_checks / m;
+        let m_bytes = m / 8;
 
         assert_eq!(llrs.len(), n, "llrs.len() != n");
         assert_eq!(output.len(), self.output_len(), "output.len() != (n+p)/8");
         assert_eq!(working.len(), self.decode_ms_working_len(), "working.len() incorrect");
         assert_eq!(working_u8.len(), self.decode_ms_working_u8_len(), "working_u8 != (n+p-k)/8");
 
-        // Rename output to parities as we'll use it to keep track of the status of each check's
-        // parity equations, until using it to write the decoded output on completion.
-        let parities = output;
-
-        // Rename working_u8 to ui_sgns.
-        // It will be used to accumulate products of signs of each check's incoming messages.
-        let ui_sgns = working_u8;
-        for x in &mut ui_sgns[..] { *x = 0 }
+        if maxiters == 0 {
+            for o in &mut output[..] { *o = 0 }
+            return (false, 0);
+        }
 
         // Split up the working area.
         // `u` contains check-to-variable messages, `v` contains variable-to-check messages,
         // `va` contains the marginal a posteriori LLRs for each variable, `ui_min*` tracks the
         // smallest and second-smallest variable-to-check message for each check.
-        for w in &mut working[..] { *w = T::zero() }
-        let (u, working)        = working.split_at_mut(self.paritycheck_sum() as usize);
-        let (v, working)        = working.split_at_mut(self.paritycheck_sum() as usize);
-        let (va, working)       = working.split_at_mut(n + p);
-        let (ui_min1, ui_min2)  = working.split_at_mut(n + p - k);
+        let (u, working)       = working.split_at_mut(num_edges);
+        let (v, working)       = working.split_at_mut(num_edges);
+        let (va, working)      = working.split_at_mut(num_vars);
+        let (ui_min1, ui_min2) = working.split_at_mut(num_checks);
+        let ui_sgns = working_u8;
+
+        let mut row_sgn_par_buf = [0u8; 2048];
 
         for iter in 0..maxiters {
             // Initialise the marginals to the input LLRs (and to 0 for punctured bits).
-            va[..llrs.len()].copy_from_slice(llrs);
-            for x in &mut va[llrs.len()..] { *x = T::zero() }
+            va[..n].copy_from_slice(llrs);
+            for x in &mut va[n..] { *x = T::zero() }
 
-            // You'd think .enumerate() would be sensible, but actually it prevents
-            // inlining the iterator's next() method, which leads to a big performance hit.
-            let mut idx = 0;
-            for (check, var) in self.iter_paritychecks() {
-                // If this variable-to-check message equals the minimum of all messages to this
-                // check, use the second-minimum to obtain the minimum-excluding-this-variable.
-                if v[idx].abs() == ui_min1[check] {
-                    u[idx] = ui_min2[check];
-                } else {
-                    u[idx] = ui_min1[check];
+            // On iter == 0, all prior messages are zero so pass 1 is a no-op.
+            if iter > 0 {
+                let mut edge_idx = 0;
+                for rowidx in 0..num_rows {
+                    let c_row_base = rowidx * m;
+                    let row_sgn = &mut row_sgn_par_buf[..m];
+                    unpack_lsb_bits(&ui_sgns[rowidx * m_bytes..(rowidx + 1) * m_bytes], row_sgn);
+
+                    edge_idx = self.for_each_parity_run_in_row(
+                        rowidx,
+                        edge_idx,
+                        |c_local, v0, e0, len| {
+                            let c0 = c_row_base + c_local;
+                            let vs = &v[e0..e0 + len];
+                            let m1s = &ui_min1[c0..c0 + len];
+                            let m2s = &ui_min2[c0..c0 + len];
+                            let sgns = &row_sgn[c_local..c_local + len];
+                            let us = &mut u[e0..e0 + len];
+                            let vas = &mut va[v0..v0 + len];
+
+                            for i in 0..len {
+                                let v_val = vs[i];
+                                let m1 = m1s[i];
+                                let mag = if v_val.abs() == m1 { m2s[i] } else { m1 };
+                                let neg = (sgns[i] != 0) ^ v_val.hard_bit();
+                                let u_val = if neg { -mag } else { mag };
+                                us[i] = u_val;
+                                vas[i] = vas[i].saturating_add(u_val);
+                            }
+                        },
+                    );
                 }
-
-                // When the product of all incoming signs was -1, negate `u`.
-                if ui_sgns[check/8] >> (check%8) & 1 == 1 {
-                    u[idx] = -u[idx];
-                }
-
-                // Remove the effect of the sign of this variable's message to this check node.
-                if v[idx].hard_bit() {
-                    u[idx] = -u[idx];
-                }
-
-                // Accumulate with all incoming messages to this variable.
-                va[var] = va[var].saturating_add(u[idx]);
-
-                idx += 1;
             }
 
-            // Compute variable-to-check messages `v`.
+            // Compute variable-to-check messages `v`, check mins, sign products, and parities.
             for x in &mut ui_min1[..] { *x = T::maxval() }
             for x in &mut ui_min2[..] { *x = T::maxval() }
-            for x in &mut ui_sgns[..] { *x = 0 }
-            for x in &mut parities[..] { *x = 0 }
-            idx = 0;
-            for (check, var) in self.iter_paritychecks() {
-                // Compute new `v`, with self-correcting behaviour.
-                let new_v_ai = va[var].saturating_sub(u[idx]);
-                if new_v_ai.hard_bit() == v[idx].hard_bit() || v[idx] == T::zero() {
-                    v[idx] = new_v_ai;
+
+            let mut any_parity = 0u8;
+            let mut edge_idx = 0;
+            for rowidx in 0..num_rows {
+                let c_row_base = rowidx * m;
+                let row_sgn_par = &mut row_sgn_par_buf[..m];
+                for x in row_sgn_par.iter_mut() { *x = 0 }
+
+                if iter == 0 {
+                    edge_idx = self.for_each_parity_run_in_row(
+                        rowidx,
+                        edge_idx,
+                        |c_local, v0, e0, len| {
+                            let c0 = c_row_base + c_local;
+                            let vas = &va[v0..v0 + len];
+                            let vs = &mut v[e0..e0 + len];
+                            let m1s = &mut ui_min1[c0..c0 + len];
+                            let m2s = &mut ui_min2[c0..c0 + len];
+                            let sps = &mut row_sgn_par[c_local..c_local + len];
+
+                            for i in 0..len {
+                                let new_v = vas[i];
+                                vs[i] = new_v;
+                                let v_abs = new_v.abs();
+                                let m1 = m1s[i];
+                                let m2 = m2s[i];
+                                let lt1 = v_abs < m1;
+                                m1s[i] = if lt1 { v_abs } else { m1 };
+                                m2s[i] = if lt1 { m1 } else if v_abs < m2 { v_abs } else { m2 };
+                                if new_v.hard_bit() {
+                                    sps[i] ^= 3;
+                                }
+                            }
+                        },
+                    );
                 } else {
-                    v[idx] = T::zero();
+                    edge_idx = self.for_each_parity_run_in_row(
+                        rowidx,
+                        edge_idx,
+                        |c_local, v0, e0, len| {
+                            let c0 = c_row_base + c_local;
+                            let us = &u[e0..e0 + len];
+                            let vas = &va[v0..v0 + len];
+                            let vs = &mut v[e0..e0 + len];
+                            let m1s = &mut ui_min1[c0..c0 + len];
+                            let m2s = &mut ui_min2[c0..c0 + len];
+                            let sps = &mut row_sgn_par[c_local..c_local + len];
+
+                            for i in 0..len {
+                                let va_val = vas[i];
+                                let new_v_ai = va_val.saturating_sub(us[i]);
+                                let old_v = vs[i];
+                                let new_v = if new_v_ai.hard_bit() == old_v.hard_bit()
+                                    || old_v == T::zero()
+                                {
+                                    new_v_ai
+                                } else {
+                                    T::zero()
+                                };
+                                vs[i] = new_v;
+                                let v_abs = new_v.abs();
+                                let m1 = m1s[i];
+                                let m2 = m2s[i];
+                                let lt1 = v_abs < m1;
+                                m1s[i] = if lt1 { v_abs } else { m1 };
+                                m2s[i] = if lt1 { m1 } else if v_abs < m2 { v_abs } else { m2 };
+                                let s_bit = if new_v.hard_bit() { 1u8 } else { 0u8 };
+                                let p_bit = if va_val.hard_bit() { 2u8 } else { 0u8 };
+                                sps[i] ^= s_bit | p_bit;
+                            }
+                        },
+                    );
                 }
 
-                // Track the smallest and second-smallest abs(variable-to-check) messages.
-                // These may be the same if two messages have identical magnitude.
-                if v[idx].abs() < ui_min1[check] {
-                    ui_min2[check] = ui_min1[check];
-                    ui_min1[check] = v[idx].abs();
-                } else if v[idx].abs() < ui_min2[check] {
-                    ui_min2[check] = v[idx].abs();
-                }
-
-                // Accumulate product of signs of variable-to-check messages, with a set
-                // bit meaning the product is negative.
-                if v[idx].hard_bit() {
-                    ui_sgns[check/8] ^= 1<<(check%8);
-                }
-
-                // Accumulate output of each check's parity equation, used to detect
-                // when all parity checks are satisfied and thus decoding is complete.
-                if va[var].hard_bit() {
-                    parities[check/8] ^= 1<<(check%8);
-                }
-
-                idx += 1;
+                any_parity |= pack_lsb_sgn_and_check_parity(
+                    row_sgn_par,
+                    &mut ui_sgns[rowidx * m_bytes..(rowidx + 1) * m_bytes],
+                );
             }
 
             // Check parity equations. If none are 1 then we have a valid codeword.
-            if *parities.iter().max().unwrap() == 0 {
-                // Hard decode marginals into the output.
-                let output = parities;
-                for o in &mut output[..] { *o = 0 }
-                for (var, &va) in va[0..(n+p)].iter().enumerate() {
-                    if va.hard_bit() {
-                        output[var/8] |= 1 << (7 - (var%8));
-                    }
-                }
+            if any_parity == 0 {
+                pack_hard_bits(va, output);
                 return (true, iter);
             }
         }
 
         // If we failed to find a codeword, at least hard decode the marginals into the output.
-        let output = parities;
-        for o in &mut output[..] { *o = 0 }
-        for (var, &va) in va[0..(n+p)].iter().enumerate() {
-            if va.hard_bit() {
-                output[var/8] |= 1 << (7 - (var%8));
-            }
-        }
+        pack_hard_bits(va, output);
         (false, maxiters)
     }
 
