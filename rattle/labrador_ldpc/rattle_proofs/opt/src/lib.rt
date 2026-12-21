@@ -1,0 +1,1232 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized proved AVX2 SIMD & contiguous-run Regime A kernels
+//! for `labrador_ldpc` (CCSDS LDPC FEC).
+
+use core::simd::prelude::*;
+
+ghost { from native.List use get_or };
+
+#[inline(always)]
+fn sat_add_i16(a: i16, b: i16) -> i16
+    ensures {
+        ((pos 0 -ℤ pos 32768) ≤ℤ result) × (result ≤ℤ pos 32767)
+    }
+{
+    let s: i32 = (a as i32) + (b as i32);
+    if s > 32767 {
+        32767
+    } else if s < -32768 {
+        -32768
+    } else {
+        s as i16
+    }
+}
+
+#[inline(always)]
+fn sat_sub_i16(a: i16, b: i16) -> i16
+    ensures {
+        ((pos 0 -ℤ pos 32768) ≤ℤ result) × (result ≤ℤ pos 32767)
+    }
+{
+    let s: i32 = (a as i32) - (b as i32);
+    if s > 32767 {
+        32767
+    } else if s < -32768 {
+        -32768
+    } else {
+        s as i16
+    }
+}
+
+#[inline(always)]
+fn sat_abs_i16(a: i16) -> i16
+    ensures {
+        (pos 0 ≤ℤ result) × (result ≤ℤ pos 32767)
+    }
+{
+    let x: i32 = a as i32;
+    let abs_x: i32 = if x < 0 { -x } else { x };
+    if abs_x > 32767 {
+        32767
+    } else {
+        abs_x as i16
+    }
+}
+
+/// Optimized 64-bit / `u64x4` AVX2 systematic CCSDS LDPC parity encoder.
+/// Fuses 8 (and 4) circulant rows per branchless `u64x4` pass and vectorizes circulant left-rotation.
+pub fn encode_parity_u64_opt(
+    data: &[u8],
+    gc: &[u64],
+    parity_u64: &mut [u64],
+    parity_out: &mut [u8],
+    num_crows: usize,
+    row_len: usize,
+    num_blocks: usize,
+    b: usize,
+)
+    requires {
+        ((b ≡ 16) ⊎ (b ≡ 32) ⊎ (b ≡ 64) ⊎ (b ≡ 128) ⊎ (b ≡ 256) ⊎ (b ≡ 512))
+        × (num_crows < 100000)
+        × (row_len < 100000)
+        × (num_blocks < 100000)
+        × (num_crows * (b / 8) ≤ length data.now)
+        × (num_crows * row_len ≤ length gc.now)
+        × (row_len ≤ length parity_u64.old)
+        × (row_len * 8 ≤ length parity_out.old)
+        × (num_blocks * (b / 64) ≤ row_len)
+    }
+    ensures {
+        (length parity_u64.new ≡ length parity_u64.old)
+        × (length parity_out.new ≡ length parity_out.old)
+    }
+{
+    let vzero = u64x4::splat(0);
+    let mut z: usize = 0;
+    while z + 4 <= row_len {
+        unsafe { vzero.copy_to_slice_unchecked(parity_u64.split_at_mut(z).1) };
+        z += 4;
+    }
+    while z < row_len {
+        parity_u64[z] = 0;
+        z += 1;
+    }
+
+    let b_bytes = b >> 3;
+    let block_words = b >> 6;
+    let v_one = u64x4::splat(1);
+    let v_s63 = u64x4::splat(63);
+    let v_s31 = u64x4::splat(31);
+    let v_hi32 = u64x4::splat(0xFFFF_FFFF_0000_0000_u64);
+    let v_lo32 = u64x4::splat(0x0000_0000_FFFF_FFFF_u64);
+
+    let mut offset: usize = 0;
+    while offset < b {
+        let off_byte = offset >> 3;
+        let off_shift = 7 - (offset & 7);
+
+        let mut crow: usize = 0;
+        while crow + 8 <= num_crows {
+            let m0 = 0_u64.wrapping_sub(((data[crow * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m1 = 0_u64.wrapping_sub(((data[(crow + 1) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m2 = 0_u64.wrapping_sub(((data[(crow + 2) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m3 = 0_u64.wrapping_sub(((data[(crow + 3) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m4 = 0_u64.wrapping_sub(((data[(crow + 4) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m5 = 0_u64.wrapping_sub(((data[(crow + 5) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m6 = 0_u64.wrapping_sub(((data[(crow + 6) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m7 = 0_u64.wrapping_sub(((data[(crow + 7) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+
+            let vm0 = u64x4::splat(m0);
+            let vm1 = u64x4::splat(m1);
+            let vm2 = u64x4::splat(m2);
+            let vm3 = u64x4::splat(m3);
+            let vm4 = u64x4::splat(m4);
+            let vm5 = u64x4::splat(m5);
+            let vm6 = u64x4::splat(m6);
+            let vm7 = u64x4::splat(m7);
+
+            let gb0 = crow * row_len;
+            let gb1 = (crow + 1) * row_len;
+            let gb2 = (crow + 2) * row_len;
+            let gb3 = (crow + 3) * row_len;
+            let gb4 = (crow + 4) * row_len;
+            let gb5 = (crow + 5) * row_len;
+            let gb6 = (crow + 6) * row_len;
+            let gb7 = (crow + 7) * row_len;
+            prove! { gb7 + row_len ≤ length gc.now };
+
+            let mut idx8: usize = 0;
+            while idx8 + 4 <= row_len {
+                let p = unsafe { u64x4::from_slice_unchecked(parity_u64.split_at(idx8).1) };
+                let g0 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gb0 + idx8).1) };
+                let g1 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gb1 + idx8).1) };
+                let g2 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gb2 + idx8).1) };
+                let g3 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gb3 + idx8).1) };
+                let g4 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gb4 + idx8).1) };
+                let g5 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gb5 + idx8).1) };
+                let g6 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gb6 + idx8).1) };
+                let g7 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gb7 + idx8).1) };
+                let a0 = (g0 & vm0) ^ (g1 & vm1) ^ (g2 & vm2) ^ (g3 & vm3);
+                let a1 = (g4 & vm4) ^ (g5 & vm5) ^ (g6 & vm6) ^ (g7 & vm7);
+                let res = p ^ a0 ^ a1;
+                unsafe { res.copy_to_slice_unchecked(parity_u64.split_at_mut(idx8).1) };
+                idx8 += 4;
+            }
+            while idx8 < row_len {
+                let a0 = (gc[gb0 + idx8] & m0)
+                    ^ (gc[gb1 + idx8] & m1)
+                    ^ (gc[gb2 + idx8] & m2)
+                    ^ (gc[gb3 + idx8] & m3);
+                let a1 = (gc[gb4 + idx8] & m4)
+                    ^ (gc[gb5 + idx8] & m5)
+                    ^ (gc[gb6 + idx8] & m6)
+                    ^ (gc[gb7 + idx8] & m7);
+                parity_u64[idx8] = parity_u64[idx8] ^ a0 ^ a1;
+                idx8 += 1;
+            }
+            crow += 8;
+        }
+
+        while crow + 4 <= num_crows {
+            let m0 = 0_u64.wrapping_sub(((data[crow * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m1 = 0_u64.wrapping_sub(((data[(crow + 1) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m2 = 0_u64.wrapping_sub(((data[(crow + 2) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+            let m3 = 0_u64.wrapping_sub(((data[(crow + 3) * b_bytes + off_byte] >> off_shift) & 1) as u64);
+
+            let vm0 = u64x4::splat(m0);
+            let vm1 = u64x4::splat(m1);
+            let vm2 = u64x4::splat(m2);
+            let vm3 = u64x4::splat(m3);
+
+            let gbase0 = crow * row_len;
+            let gbase1 = (crow + 1) * row_len;
+            let gbase2 = (crow + 2) * row_len;
+            let gbase3 = (crow + 3) * row_len;
+            prove! { gbase3 + row_len ≤ length gc.now };
+
+            let mut idx: usize = 0;
+            while idx + 4 <= row_len {
+                let p = unsafe { u64x4::from_slice_unchecked(parity_u64.split_at(idx).1) };
+                let g0 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gbase0 + idx).1) };
+                let g1 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gbase1 + idx).1) };
+                let g2 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gbase2 + idx).1) };
+                let g3 = unsafe { u64x4::from_slice_unchecked(gc.split_at(gbase3 + idx).1) };
+                let res = p ^ (g0 & vm0) ^ (g1 & vm1) ^ (g2 & vm2) ^ (g3 & vm3);
+                unsafe { res.copy_to_slice_unchecked(parity_u64.split_at_mut(idx).1) };
+                idx += 4;
+            }
+            while idx < row_len {
+                let acc = parity_u64[idx]
+                    ^ (gc[gbase0 + idx] & m0)
+                    ^ (gc[gbase1 + idx] & m1)
+                    ^ (gc[gbase2 + idx] & m2)
+                    ^ (gc[gbase3 + idx] & m3);
+                parity_u64[idx] = acc;
+                idx += 1;
+            }
+            crow += 4;
+        }
+        while crow < num_crows {
+            let b0 = ((data[crow * b_bytes + off_byte] >> off_shift) & 1) as u64;
+            let m0 = 0_u64.wrapping_sub(b0);
+            let gbase = crow * row_len;
+            let mut idx_t: usize = 0;
+            while idx_t < row_len {
+                parity_u64[idx_t] = parity_u64[idx_t] ^ (gc[gbase + idx_t] & m0);
+                idx_t += 1;
+            }
+            crow += 1;
+        }
+
+        if b >= 64 {
+            let mut block: usize = 0;
+            while block < num_blocks {
+                let base = block * block_words;
+                let first_msb = parity_u64[base] >> 63;
+                let mut j: usize = 0;
+                while j + 4 < block_words {
+                    let cur = unsafe { u64x4::from_slice_unchecked(parity_u64.split_at(base + j).1) };
+                    let nxt = unsafe { u64x4::from_slice_unchecked(parity_u64.split_at(base + j + 1).1) };
+                    let rot = (cur << v_one) | (nxt >> v_s63);
+                    unsafe { rot.copy_to_slice_unchecked(parity_u64.split_at_mut(base + j).1) };
+                    j += 4;
+                }
+                while j + 1 < block_words {
+                    parity_u64[base + j] = (parity_u64[base + j] << 1) | (parity_u64[base + j + 1] >> 63);
+                    j += 1;
+                }
+                parity_u64[base + block_words - 1] =
+                    (parity_u64[base + block_words - 1] << 1) | first_msb;
+                block += 1;
+            }
+        } else if b == 32 {
+            let mut r32: usize = 0;
+            while r32 + 4 <= row_len {
+                let x = unsafe { u64x4::from_slice_unchecked(parity_u64.split_at(r32).1) };
+                let hi = x & v_hi32;
+                let lo = x & v_lo32;
+                let rot = (((hi << v_one) | (hi >> v_s31)) & v_hi32)
+                    | (((lo << v_one) | (lo >> v_s31)) & v_lo32);
+                unsafe { rot.copy_to_slice_unchecked(parity_u64.split_at_mut(r32).1) };
+                r32 += 4;
+            }
+            while r32 < row_len {
+                let x = parity_u64[r32];
+                let hi = x & 0xFFFF_FFFF_0000_0000_u64;
+                let lo = x & 0x0000_0000_FFFF_FFFF_u64;
+                parity_u64[r32] = (((hi << 1) | (hi >> 31)) & 0xFFFF_FFFF_0000_0000_u64)
+                    | (((lo << 1) | (lo >> 31)) & 0x0000_0000_FFFF_FFFF_u64);
+                r32 += 1;
+            }
+        } else {
+            let mut r16: usize = 0;
+            while r16 < row_len {
+                let x = parity_u64[r16];
+                let b1 = x & 0xFFFF_0000_0000_0000_u64;
+                let b2 = x & 0x0000_FFFF_0000_0000_u64;
+                let b3 = x & 0x0000_0000_FFFF_0000_u64;
+                let b4 = x & 0x0000_0000_0000_FFFF_u64;
+                parity_u64[r16] = (((b1 << 1) | (b1 >> 15)) & 0xFFFF_0000_0000_0000_u64)
+                    | (((b2 << 1) | (b2 >> 15)) & 0x0000_FFFF_0000_0000_u64)
+                    | (((b3 << 1) | (b3 >> 15)) & 0x0000_0000_FFFF_0000_u64)
+                    | (((b4 << 1) | (b4 >> 15)) & 0x0000_0000_0000_FFFF_u64);
+                r16 += 1;
+            }
+        }
+        offset += 1;
+    }
+
+    let mut w: usize = 0;
+    while w < row_len {
+        let val = parity_u64[w];
+        let pbase = w * 8;
+        parity_out[pbase + 0] = ((val >> 56) & 0xFF) as u8;
+        parity_out[pbase + 1] = ((val >> 48) & 0xFF) as u8;
+        parity_out[pbase + 2] = ((val >> 40) & 0xFF) as u8;
+        parity_out[pbase + 3] = ((val >> 32) & 0xFF) as u8;
+        parity_out[pbase + 4] = ((val >> 24) & 0xFF) as u8;
+        parity_out[pbase + 5] = ((val >> 16) & 0xFF) as u8;
+        parity_out[pbase + 6] = ((val >> 8) & 0xFF) as u8;
+        parity_out[pbase + 7] = (val & 0xFF) as u8;
+        w += 1;
+    }
+}
+
+/// Optimized min-sum Pass 1: 16-wide `i16x16` AVX2 over contiguous quasi-cyclic runs.
+#[inline(always)]
+pub fn decode_ms_pass1_i16_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_e: &[u32],
+    run_len: &[u32],
+    v: &[i16],
+    ui_min1: &[i16],
+    ui_min2: &[i16],
+    sgn_par: &[i16],
+    u: &mut [i16],
+    va: &mut [i16],
+)
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_e.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length v.now ≡ length u.old)
+        × (length ui_min1.now ≡ length ui_min2.now)
+        × (length sgn_par.now ≡ length ui_min1.now)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length ui_min1.now)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length va.old)
+        × ((i : ℕ) → i < length run_e.now → get_or run_e.now i 0 + get_or run_len.now i 0 ≤ length u.old)
+    }
+    ensures {
+        (length u.new ≡ length u.old)
+        × (length va.new ≡ length va.old)
+    }
+{
+    let num_runs = run_c.len();
+    let vzero = i16x16::splat(0);
+    let vone = i16x16::splat(1);
+    let mut r: usize = 0;
+    while r < num_runs {
+        let c0 = run_c[r] as usize;
+        let v0 = run_v[r] as usize;
+        let e0 = run_e[r] as usize;
+        let len = run_len[r] as usize;
+        prove! { (c0 + len ≤ length ui_min1.now) × (v0 + len ≤ length va.old) × (e0 + len ≤ length u.old) };
+        let mut k: usize = 0;
+        while k + 16 <= len {
+            let v_vec = unsafe { i16x16::from_slice_unchecked(v.split_at(e0 + k).1) };
+            let m1_vec = unsafe { i16x16::from_slice_unchecked(ui_min1.split_at(c0 + k).1) };
+            let m2_vec = unsafe { i16x16::from_slice_unchecked(ui_min2.split_at(c0 + k).1) };
+            let sp_vec = unsafe { i16x16::from_slice_unchecked(sgn_par.split_at(c0 + k).1) };
+            let v_abs = v_vec.simd_max(vzero.saturating_sub(v_vec));
+            let mag = v_abs.simd_eq(m1_vec).select(m2_vec, m1_vec);
+            let sgn_c = (sp_vec & vone).simd_ne(vzero);
+            let sgn_v = v_vec.simd_lt(vzero);
+            let u_vec = (sgn_c ^ sgn_v).select(vzero - mag, mag);
+            unsafe { u_vec.copy_to_slice_unchecked(u.split_at_mut(e0 + k).1) };
+            let va_vec = unsafe { i16x16::from_slice_unchecked(va.split_at(v0 + k).1) };
+            let va_new = va_vec.saturating_add(u_vec);
+            unsafe { va_new.copy_to_slice_unchecked(va.split_at_mut(v0 + k).1) };
+            k += 16;
+        }
+        while k < len {
+            let c = c0 + k;
+            let vr = v0 + k;
+            let e = e0 + k;
+            let v_val = v[e];
+            let v_abs = sat_abs_i16(v_val);
+            let m1 = ui_min1[c];
+            let mag = if v_abs == m1 { ui_min2[c] } else { m1 };
+            let sgn_c = sgn_par[c] & 1;
+            let sgn_v: i16 = if v_val < 0 { 1 } else { 0 };
+            let u_val = if (sgn_c ^ sgn_v) != 0 {
+                0_i16.wrapping_sub(mag)
+            } else {
+                mag
+            };
+            u[e] = u_val;
+            va[vr] = sat_add_i16(va[vr], u_val);
+            k += 1;
+        }
+        r += 1;
+    }
+}
+
+/// Optimized min-sum iteration-0 Pass 2: 16-wide `i16x16` AVX2 over contiguous runs (`u==0, v==0`).
+#[inline(always)]
+pub fn decode_ms_pass2_iter0_i16_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_e: &[u32],
+    run_len: &[u32],
+    va: &[i16],
+    v: &mut [i16],
+    ui_min1: &mut [i16],
+    ui_min2: &mut [i16],
+    sgn_par: &mut [i16],
+)
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_e.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length ui_min1.old ≡ length ui_min2.old)
+        × (length sgn_par.old ≡ length ui_min1.old)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length ui_min1.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length va.now)
+        × ((i : ℕ) → i < length run_e.now → get_or run_e.now i 0 + get_or run_len.now i 0 ≤ length v.old)
+    }
+    ensures {
+        (length v.new ≡ length v.old)
+        × (length ui_min1.new ≡ length ui_min1.old)
+        × (length ui_min2.new ≡ length ui_min2.old)
+        × (length sgn_par.new ≡ length sgn_par.old)
+    }
+{
+    let num_runs = run_c.len();
+    let vzero = i16x16::splat(0);
+    let vthree = i16x16::splat(3);
+    let mut r: usize = 0;
+    while r < num_runs {
+        let c0 = run_c[r] as usize;
+        let v0 = run_v[r] as usize;
+        let e0 = run_e[r] as usize;
+        let len = run_len[r] as usize;
+        prove! { (c0 + len ≤ length ui_min1.old) × (v0 + len ≤ length va.now) × (e0 + len ≤ length v.old) };
+        let mut k: usize = 0;
+        while k + 16 <= len {
+            let new_v = unsafe { i16x16::from_slice_unchecked(va.split_at(v0 + k).1) };
+            unsafe { new_v.copy_to_slice_unchecked(v.split_at_mut(e0 + k).1) };
+            let v_abs = new_v.simd_max(vzero.saturating_sub(new_v));
+            let m1 = unsafe { i16x16::from_slice_unchecked(ui_min1.split_at(c0 + k).1) };
+            let m2 = unsafe { i16x16::from_slice_unchecked(ui_min2.split_at(c0 + k).1) };
+            let lt1 = v_abs.simd_lt(m1);
+            let new_m1 = v_abs.simd_min(m1);
+            let new_m2 = lt1.select(m1, v_abs.simd_min(m2));
+            unsafe { new_m1.copy_to_slice_unchecked(ui_min1.split_at_mut(c0 + k).1) };
+            unsafe { new_m2.copy_to_slice_unchecked(ui_min2.split_at_mut(c0 + k).1) };
+            let sp_old = unsafe { i16x16::from_slice_unchecked(sgn_par.split_at(c0 + k).1) };
+            let sp_add = new_v.simd_lt(vzero).select(vthree, vzero);
+            let sp_new = sp_old ^ sp_add;
+            unsafe { sp_new.copy_to_slice_unchecked(sgn_par.split_at_mut(c0 + k).1) };
+            k += 16;
+        }
+        while k < len {
+            let c = c0 + k;
+            let vr = v0 + k;
+            let e = e0 + k;
+            let new_v = va[vr];
+            v[e] = new_v;
+            let v_abs = sat_abs_i16(new_v);
+            let m1 = ui_min1[c];
+            let m2 = ui_min2[c];
+            let lt1 = v_abs < m1;
+            ui_min1[c] = if lt1 { v_abs } else { m1 };
+            ui_min2[c] = if lt1 { m1 } else if v_abs < m2 { v_abs } else { m2 };
+            let sp: i16 = if new_v < 0 { 3 } else { 0 };
+            sgn_par[c] = sgn_par[c] ^ sp;
+            k += 1;
+        }
+        r += 1;
+    }
+}
+
+/// Optimized min-sum Pass 2: 16-wide `i16x16` AVX2 over contiguous quasi-cyclic runs.
+#[inline(always)]
+pub fn decode_ms_pass2_i16_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_e: &[u32],
+    run_len: &[u32],
+    u: &[i16],
+    va: &[i16],
+    v: &mut [i16],
+    ui_min1: &mut [i16],
+    ui_min2: &mut [i16],
+    sgn_par: &mut [i16],
+)
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_e.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length u.now ≡ length v.old)
+        × (length ui_min1.old ≡ length ui_min2.old)
+        × (length sgn_par.old ≡ length ui_min1.old)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length ui_min1.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length va.now)
+        × ((i : ℕ) → i < length run_e.now → get_or run_e.now i 0 + get_or run_len.now i 0 ≤ length v.old)
+    }
+    ensures {
+        (length v.new ≡ length v.old)
+        × (length ui_min1.new ≡ length ui_min1.old)
+        × (length ui_min2.new ≡ length ui_min2.old)
+        × (length sgn_par.new ≡ length sgn_par.old)
+    }
+{
+    let num_runs = run_c.len();
+    let vzero = i16x16::splat(0);
+    let vone = i16x16::splat(1);
+    let vtwo = i16x16::splat(2);
+    let mut r: usize = 0;
+    while r < num_runs {
+        let c0 = run_c[r] as usize;
+        let v0 = run_v[r] as usize;
+        let e0 = run_e[r] as usize;
+        let len = run_len[r] as usize;
+        prove! { (c0 + len ≤ length ui_min1.old) × (v0 + len ≤ length va.now) × (e0 + len ≤ length v.old) };
+        let mut k: usize = 0;
+        while k + 16 <= len {
+            let va_vec = unsafe { i16x16::from_slice_unchecked(va.split_at(v0 + k).1) };
+            let u_vec = unsafe { i16x16::from_slice_unchecked(u.split_at(e0 + k).1) };
+            let old_v = unsafe { i16x16::from_slice_unchecked(v.split_at(e0 + k).1) };
+            let new_v_ai = va_vec.saturating_sub(u_vec);
+            let same_sgn = !(new_v_ai.simd_lt(vzero) ^ old_v.simd_lt(vzero));
+            let keep = same_sgn | old_v.simd_eq(vzero);
+            let new_v = keep.select(new_v_ai, vzero);
+            unsafe { new_v.copy_to_slice_unchecked(v.split_at_mut(e0 + k).1) };
+            let v_abs = new_v.simd_max(vzero.saturating_sub(new_v));
+            let m1 = unsafe { i16x16::from_slice_unchecked(ui_min1.split_at(c0 + k).1) };
+            let m2 = unsafe { i16x16::from_slice_unchecked(ui_min2.split_at(c0 + k).1) };
+            let lt1 = v_abs.simd_lt(m1);
+            let new_m1 = v_abs.simd_min(m1);
+            let new_m2 = lt1.select(m1, v_abs.simd_min(m2));
+            unsafe { new_m1.copy_to_slice_unchecked(ui_min1.split_at_mut(c0 + k).1) };
+            unsafe { new_m2.copy_to_slice_unchecked(ui_min2.split_at_mut(c0 + k).1) };
+            let sp_old = unsafe { i16x16::from_slice_unchecked(sgn_par.split_at(c0 + k).1) };
+            let s_bit = new_v.simd_lt(vzero).select(vone, vzero);
+            let p_bit = va_vec.simd_lt(vzero).select(vtwo, vzero);
+            let sp_new = sp_old ^ (s_bit | p_bit);
+            unsafe { sp_new.copy_to_slice_unchecked(sgn_par.split_at_mut(c0 + k).1) };
+            k += 16;
+        }
+        while k < len {
+            let c = c0 + k;
+            let vr = v0 + k;
+            let e = e0 + k;
+            let va_val = va[vr];
+            let new_v_ai = sat_sub_i16(va_val, u[e]);
+            let old_v = v[e];
+            let new_v = if (new_v_ai < 0) == (old_v < 0) || old_v == 0 {
+                new_v_ai
+            } else {
+                0
+            };
+            v[e] = new_v;
+            let v_abs = sat_abs_i16(new_v);
+            let m1 = ui_min1[c];
+            let m2 = ui_min2[c];
+            let lt1 = v_abs < m1;
+            ui_min1[c] = if lt1 { v_abs } else { m1 };
+            ui_min2[c] = if lt1 { m1 } else if v_abs < m2 { v_abs } else { m2 };
+            let s_bit: i16 = if new_v < 0 { 1 } else { 0 };
+            let p_bit: i16 = if va_val < 0 { 2 } else { 0 };
+            sgn_par[c] = sgn_par[c] ^ (s_bit | p_bit);
+            k += 1;
+        }
+        r += 1;
+    }
+}
+
+/// Optimized min-sum hard-decision 8-bits-at-a-time direct byte packer.
+#[inline(always)]
+pub fn decode_ms_hard_out_opt(va: &[i16], output: &mut [u8])
+    requires {
+        length va.now ≡ 8 * length output.old
+    }
+    ensures {
+        length output.new ≡ length output.old
+    }
+{
+    let out_len = output.len();
+    let mut b: usize = 0;
+    while b < out_len {
+        let base = b * 8;
+        let b0: u8 = if va[base + 0] < 0 { 0x80 } else { 0 };
+        let b1: u8 = if va[base + 1] < 0 { 0x40 } else { 0 };
+        let b2: u8 = if va[base + 2] < 0 { 0x20 } else { 0 };
+        let b3: u8 = if va[base + 3] < 0 { 0x10 } else { 0 };
+        let b4: u8 = if va[base + 4] < 0 { 0x08 } else { 0 };
+        let b5: u8 = if va[base + 5] < 0 { 0x04 } else { 0 };
+        let b6: u8 = if va[base + 6] < 0 { 0x02 } else { 0 };
+        let b7: u8 = if va[base + 7] < 0 { 0x01 } else { 0 };
+        output[b] = b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7;
+        b += 1;
+    }
+}
+
+/// Optimized soft-decision modified min-sum LDPC decoder (`i16` LLRs).
+/// Vectorizes ALL passes (init, Pass 1, Pass 2, parity reduction) at 16-wide `i16x16` AVX2!
+pub fn decode_ms_i16_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_e: &[u32],
+    run_len: &[u32],
+    llrs: &[i16],
+    output: &mut [u8],
+    u: &mut [i16],
+    v: &mut [i16],
+    va: &mut [i16],
+    ui_min1: &mut [i16],
+    ui_min2: &mut [i16],
+    sgn_par: &mut [i16],
+    maxiters: usize,
+) -> usize
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_e.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length u.old ≡ length v.old)
+        × (length llrs.now ≤ length va.old)
+        × (length va.old ≡ 8 * length output.old)
+        × (length ui_min1.old ≡ length ui_min2.old)
+        × (length sgn_par.old ≡ length ui_min1.old)
+        × (length output.old < 1000000)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length ui_min1.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length va.old)
+        × ((i : ℕ) → i < length run_e.now → get_or run_e.now i 0 + get_or run_len.now i 0 ≤ length u.old)
+    }
+    ensures {
+        (length output.new ≡ length output.old)
+        × (length u.new ≡ length u.old)
+        × (length v.new ≡ length v.old)
+        × (length va.new ≡ length va.old)
+        × (length ui_min1.new ≡ length ui_min1.old)
+        × (length ui_min2.new ≡ length ui_min2.old)
+        × (length sgn_par.new ≡ length sgn_par.old)
+        × (result ≤ maxiters)
+    }
+{
+    let n = llrs.len();
+    let num_vars = va.len();
+    let num_checks = ui_min1.len();
+
+    let vzero16 = i16x16::splat(0);
+    let vmax16 = i16x16::splat(32767);
+    let vmask2 = i16x16::splat(2);
+
+    if maxiters == 0 {
+        let mut zv: usize = 0;
+        while zv + 16 <= num_vars {
+            unsafe { vzero16.copy_to_slice_unchecked(va.split_at_mut(zv).1) };
+            zv += 16;
+        }
+        while zv < num_vars {
+            va[zv] = 0;
+            zv += 1;
+        }
+        decode_ms_hard_out_opt(va, output);
+        return 0;
+    }
+
+    let mut iter: usize = 0;
+    while iter < maxiters {
+        let mut l0: usize = 0;
+        while l0 + 16 <= n {
+            let lv = unsafe { i16x16::from_slice_unchecked(llrs.split_at(l0).1) };
+            unsafe { lv.copy_to_slice_unchecked(va.split_at_mut(l0).1) };
+            l0 += 16;
+        }
+        while l0 < n {
+            va[l0] = llrs[l0];
+            l0 += 1;
+        }
+        let mut l1: usize = n;
+        while l1 + 16 <= num_vars {
+            unsafe { vzero16.copy_to_slice_unchecked(va.split_at_mut(l1).1) };
+            l1 += 16;
+        }
+        while l1 < num_vars {
+            va[l1] = 0;
+            l1 += 1;
+        }
+
+        if iter > 0 {
+            decode_ms_pass1_i16_opt(run_c, run_v, run_e, run_len, v, ui_min1, ui_min2, sgn_par, u, va);
+        }
+
+        let mut c0: usize = 0;
+        while c0 + 16 <= num_checks {
+            unsafe { vmax16.copy_to_slice_unchecked(ui_min1.split_at_mut(c0).1) };
+            unsafe { vmax16.copy_to_slice_unchecked(ui_min2.split_at_mut(c0).1) };
+            unsafe { vzero16.copy_to_slice_unchecked(sgn_par.split_at_mut(c0).1) };
+            c0 += 16;
+        }
+        while c0 < num_checks {
+            ui_min1[c0] = 32767;
+            ui_min2[c0] = 32767;
+            sgn_par[c0] = 0;
+            c0 += 1;
+        }
+
+        if iter == 0 {
+            decode_ms_pass2_iter0_i16_opt(run_c, run_v, run_e, run_len, va, v, ui_min1, ui_min2, sgn_par);
+        } else {
+            decode_ms_pass2_i16_opt(run_c, run_v, run_e, run_len, u, va, v, ui_min1, ui_min2, sgn_par);
+        }
+
+        let mut par_or = i16x16::splat(0);
+        let mut pc: usize = 0;
+        while pc + 16 <= num_checks {
+            let sp = unsafe { i16x16::from_slice_unchecked(sgn_par.split_at(pc).1) };
+            par_or = par_or | (sp & vmask2);
+            pc += 16;
+        }
+        let mut any_par: i16 = par_or.reduce_or();
+        while pc < num_checks {
+            any_par = any_par | (sgn_par[pc] & 2);
+            pc += 1;
+        }
+
+        if any_par == 0 {
+            decode_ms_hard_out_opt(va, output);
+            return iter;
+        }
+        iter += 1;
+    }
+
+    decode_ms_hard_out_opt(va, output);
+    maxiters
+}
+
+/// Optimized erasure Pass 1: 32-wide `u8x32` AVX2 over contiguous runs.
+#[inline(always)]
+fn decode_erasures_pass1_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_len: &[u32],
+    bits: &[u8],
+    erased: &[u8],
+    check_par: &mut [u8],
+    check_ecnt: &mut [u8],
+)
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length erased.now ≡ length bits.now)
+        × (length check_ecnt.old ≡ length check_par.old)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length check_par.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length bits.now)
+    }
+    ensures {
+        (length check_par.new ≡ length check_par.old)
+        × (length check_ecnt.new ≡ length check_ecnt.old)
+    }
+{
+    let num_runs = run_c.len();
+    let vone = u8x32::splat(1);
+    let mut r: usize = 0;
+    while r < num_runs {
+        let c0 = run_c[r] as usize;
+        let v0 = run_v[r] as usize;
+        let len = run_len[r] as usize;
+        prove! { (c0 + len ≤ length check_par.old) × (v0 + len ≤ length bits.now) };
+        let mut k: usize = 0;
+        while k + 32 <= len {
+            let ev = unsafe { u8x32::from_slice_unchecked(erased.split_at(v0 + k).1) };
+            let bv = unsafe { u8x32::from_slice_unchecked(bits.split_at(v0 + k).1) };
+            let ec = unsafe { u8x32::from_slice_unchecked(check_ecnt.split_at(c0 + k).1) };
+            let cp = unsafe { u8x32::from_slice_unchecked(check_par.split_at(c0 + k).1) };
+            let ec_new = ec.saturating_add(ev);
+            let cp_new = cp ^ (bv & (ev ^ vone));
+            unsafe { ec_new.copy_to_slice_unchecked(check_ecnt.split_at_mut(c0 + k).1) };
+            unsafe { cp_new.copy_to_slice_unchecked(check_par.split_at_mut(c0 + k).1) };
+            k += 32;
+        }
+        while k < len {
+            let c = c0 + k;
+            let vr = v0 + k;
+            let ev = erased[vr];
+            if ev != 0 {
+                if check_ecnt[c] < 2 {
+                    check_ecnt[c] = check_ecnt[c] + 1;
+                }
+            } else {
+                check_par[c] = check_par[c] ^ bits[vr];
+            }
+            k += 1;
+        }
+        r += 1;
+    }
+}
+
+/// Optimized erasure Pass 2: 32-wide `u8x32` AVX2 vote accumulation over contiguous runs.
+#[inline(always)]
+fn decode_erasures_pass2_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_len: &[u32],
+    erased: &[u8],
+    check_par: &[u8],
+    check_ecnt: &[u8],
+    votes: &mut [u8],
+)
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length check_ecnt.now ≡ length check_par.now)
+        × (length erased.now ≡ length votes.old)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length check_par.now)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length votes.old)
+    }
+    ensures {
+        length votes.new ≡ length votes.old
+    }
+{
+    let num_runs = run_c.len();
+    let vone = u8x32::splat(1);
+    let v255 = u8x32::splat(255);
+    let mut r: usize = 0;
+    while r < num_runs {
+        let c0 = run_c[r] as usize;
+        let v0 = run_v[r] as usize;
+        let len = run_len[r] as usize;
+        prove! { (c0 + len ≤ length check_par.now) × (v0 + len ≤ length votes.old) };
+        let mut k: usize = 0;
+        while k + 32 <= len {
+            let ev = unsafe { u8x32::from_slice_unchecked(erased.split_at(v0 + k).1) };
+            let ec = unsafe { u8x32::from_slice_unchecked(check_ecnt.split_at(c0 + k).1) };
+            let cp = unsafe { u8x32::from_slice_unchecked(check_par.split_at(c0 + k).1) };
+            let vt = unsafe { u8x32::from_slice_unchecked(votes.split_at(v0 + k).1) };
+            let active = ev.simd_eq(vone) & ec.simd_eq(vone);
+            let delta = cp.simd_eq(vone).select(vone, v255);
+            let vt_new = active.select(vt + delta, vt);
+            unsafe { vt_new.copy_to_slice_unchecked(votes.split_at_mut(v0 + k).1) };
+            k += 32;
+        }
+        while k < len {
+            let c = c0 + k;
+            let vr = v0 + k;
+            if erased[vr] == 1 && check_ecnt[c] == 1 {
+                if check_par[c] == 1 {
+                    votes[vr] = votes[vr].wrapping_add(1);
+                } else {
+                    votes[vr] = votes[vr].wrapping_sub(1);
+                }
+            }
+            k += 1;
+        }
+        r += 1;
+    }
+}
+
+/// Optimized BF Pass 1: 32-wide `u8x32` AVX2 check parity XOR over contiguous runs.
+#[inline(always)]
+pub fn decode_bf_pass1_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_len: &[u32],
+    bits: &[u8],
+    check_par: &mut [u8],
+)
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_len.now)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length check_par.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length bits.now)
+    }
+    ensures {
+        length check_par.new ≡ length check_par.old
+    }
+{
+    let num_runs = run_c.len();
+    let mut r: usize = 0;
+    while r < num_runs {
+        let c0 = run_c[r] as usize;
+        let v0 = run_v[r] as usize;
+        let len = run_len[r] as usize;
+        prove! { (c0 + len ≤ length check_par.old) × (v0 + len ≤ length bits.now) };
+        let mut k: usize = 0;
+        while k + 32 <= len {
+            let cp = unsafe { u8x32::from_slice_unchecked(check_par.split_at(c0 + k).1) };
+            let bv = unsafe { u8x32::from_slice_unchecked(bits.split_at(v0 + k).1) };
+            let res = cp ^ bv;
+            unsafe { res.copy_to_slice_unchecked(check_par.split_at_mut(c0 + k).1) };
+            k += 32;
+        }
+        while k < len {
+            check_par[c0 + k] = check_par[c0 + k] ^ bits[v0 + k];
+            k += 1;
+        }
+        r += 1;
+    }
+}
+
+/// Optimized BF Pass 2: 32-wide `u8x32` AVX2 violation counting over contiguous runs.
+#[inline(always)]
+pub fn decode_bf_pass2_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_len: &[u32],
+    check_par: &[u8],
+    var_viol: &mut [u8],
+)
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_len.now)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length check_par.now)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length var_viol.old)
+    }
+    ensures {
+        length var_viol.new ≡ length var_viol.old
+    }
+{
+    let num_runs = run_c.len();
+    let mut r: usize = 0;
+    while r < num_runs {
+        let c0 = run_c[r] as usize;
+        let v0 = run_v[r] as usize;
+        let len = run_len[r] as usize;
+        prove! { (c0 + len ≤ length check_par.now) × (v0 + len ≤ length var_viol.old) };
+        let mut k: usize = 0;
+        while k + 32 <= len {
+            let vv = unsafe { u8x32::from_slice_unchecked(var_viol.split_at(v0 + k).1) };
+            let cp = unsafe { u8x32::from_slice_unchecked(check_par.split_at(c0 + k).1) };
+            let res = vv + cp;
+            unsafe { res.copy_to_slice_unchecked(var_viol.split_at_mut(v0 + k).1) };
+            k += 32;
+        }
+        while k < len {
+            var_viol[v0 + k] = var_viol[v0 + k].wrapping_add(check_par[c0 + k]);
+            k += 1;
+        }
+        r += 1;
+    }
+}
+
+/// Optimized BF Pass 3+4: AVX2 `u8x32` max-violation reduction and masked bit flip.
+#[inline(always)]
+pub fn decode_bf_flip_opt(var_viol: &[u8], bits: &mut [u8]) -> u8
+    requires {
+        length var_viol.now ≡ length bits.old
+    }
+    ensures {
+        length bits.new ≡ length bits.old
+    }
+{
+    let num_vars = bits.len();
+    let mut vmax = u8x32::splat(0);
+    let mut vi: usize = 0;
+    while vi + 32 <= num_vars {
+        let vv = unsafe { u8x32::from_slice_unchecked(var_viol.split_at(vi).1) };
+        vmax = vmax.simd_max(vv);
+        vi += 32;
+    }
+    let mut max_v: u8 = vmax.reduce_max();
+    while vi < num_vars {
+        if var_viol[vi] > max_v {
+            max_v = var_viol[vi];
+        }
+        vi += 1;
+    }
+    if max_v == 0 {
+        return 0;
+    }
+
+    let vmax_s = u8x32::splat(max_v);
+    let vone = u8x32::splat(1);
+    let mut fi: usize = 0;
+    while fi + 32 <= num_vars {
+        let vv = unsafe { u8x32::from_slice_unchecked(var_viol.split_at(fi).1) };
+        let bv = unsafe { u8x32::from_slice_unchecked(bits.split_at(fi).1) };
+        let eq = vv.simd_eq(vmax_s);
+        let flipped = eq.select(bv ^ vone, bv);
+        unsafe { flipped.copy_to_slice_unchecked(bits.split_at_mut(fi).1) };
+        fi += 32;
+    }
+    while fi < num_vars {
+        if var_viol[fi] == max_v {
+            bits[fi] = bits[fi] ^ 1;
+        }
+        fi += 1;
+    }
+    max_v
+}
+
+#[inline(always)]
+fn unpack_bits_u8(packed: &[u8], bits: &mut [u8], n_bytes: usize)
+    requires {
+        (n_bytes ≤ length packed.now)
+        × (n_bytes * 8 ≤ length bits.old)
+    }
+    ensures {
+        length bits.new ≡ length bits.old
+    }
+{
+    let mut b: usize = 0;
+    while b < n_bytes {
+        let byte = packed[b];
+        let base = b * 8;
+        bits[base + 0] = (byte >> 7) & 1;
+        bits[base + 1] = (byte >> 6) & 1;
+        bits[base + 2] = (byte >> 5) & 1;
+        bits[base + 3] = (byte >> 4) & 1;
+        bits[base + 4] = (byte >> 3) & 1;
+        bits[base + 5] = (byte >> 2) & 1;
+        bits[base + 6] = (byte >> 1) & 1;
+        bits[base + 7] = byte & 1;
+        b += 1;
+    }
+}
+
+#[inline(always)]
+fn pack_bits_u8(bits: &[u8], packed: &mut [u8])
+    requires {
+        length bits.now ≡ 8 * length packed.old
+    }
+    ensures {
+        length packed.new ≡ length packed.old
+    }
+{
+    let plen = packed.len();
+    let mut b: usize = 0;
+    while b < plen {
+        let base = b * 8;
+        packed[b] = ((bits[base + 0] & 1) << 7)
+            | ((bits[base + 1] & 1) << 6)
+            | ((bits[base + 2] & 1) << 5)
+            | ((bits[base + 3] & 1) << 4)
+            | ((bits[base + 4] & 1) << 3)
+            | ((bits[base + 5] & 1) << 2)
+            | ((bits[base + 6] & 1) << 1)
+            | (bits[base + 7] & 1);
+        b += 1;
+    }
+}
+
+/// Optimized erasure decoder operating directly on unpacked `bits[0..n+p]` using 32-wide `u8x32` AVX2 runs.
+#[inline(always)]
+pub fn decode_erasures_bits_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_len: &[u32],
+    bits: &mut [u8],
+    erased: &mut [u8],
+    votes: &mut [u8],
+    check_par: &mut [u8],
+    check_ecnt: &mut [u8],
+    n: usize,
+    p: usize,
+    maxiters: usize,
+) -> usize
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (n + p ≡ length bits.old)
+        × (length erased.old ≡ length bits.old)
+        × (length votes.old ≡ length bits.old)
+        × (length check_ecnt.old ≡ length check_par.old)
+        × (length bits.old < 1000000)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length check_par.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length bits.old)
+    }
+    ensures {
+        (length bits.new ≡ length bits.old)
+        × (length erased.new ≡ length erased.old)
+        × (length votes.new ≡ length votes.old)
+        × (length check_par.new ≡ length check_par.old)
+        × (length check_ecnt.new ≡ length check_ecnt.old)
+        × (result ≤ maxiters)
+    }
+{
+    let num_vars = bits.len();
+    let num_checks = check_par.len();
+    let vzero = u8x32::splat(0);
+    let vone = u8x32::splat(1);
+    let v08 = u8x32::splat(8);
+
+    let mut i0: usize = 0;
+    while i0 + 32 <= n {
+        unsafe { vzero.copy_to_slice_unchecked(erased.split_at_mut(i0).1) };
+        i0 += 32;
+    }
+    while i0 < n {
+        erased[i0] = 0;
+        i0 += 1;
+    }
+    let mut i1: usize = n;
+    while i1 + 32 <= num_vars {
+        unsafe { vone.copy_to_slice_unchecked(erased.split_at_mut(i1).1) };
+        unsafe { vzero.copy_to_slice_unchecked(bits.split_at_mut(i1).1) };
+        i1 += 32;
+    }
+    while i1 < num_vars {
+        erased[i1] = 1;
+        bits[i1] = 0;
+        i1 += 1;
+    }
+
+    let mut bits_fixed: usize = 0;
+    let mut iter: usize = 0;
+    while iter < maxiters {
+        let mut zc: usize = 0;
+        while zc + 32 <= num_checks {
+            unsafe { vzero.copy_to_slice_unchecked(check_par.split_at_mut(zc).1) };
+            unsafe { vzero.copy_to_slice_unchecked(check_ecnt.split_at_mut(zc).1) };
+            zc += 32;
+        }
+        while zc < num_checks {
+            check_par[zc] = 0;
+            check_ecnt[zc] = 0;
+            zc += 1;
+        }
+        let mut zv: usize = 0;
+        while zv + 32 <= num_vars {
+            unsafe { v08.copy_to_slice_unchecked(votes.split_at_mut(zv).1) };
+            zv += 32;
+        }
+        while zv < num_vars {
+            votes[zv] = 8;
+            zv += 1;
+        }
+
+        decode_erasures_pass1_opt(run_c, run_v, run_len, bits, erased, check_par, check_ecnt);
+        decode_erasures_pass2_opt(run_c, run_v, run_len, erased, check_par, check_ecnt, votes);
+
+        let mut vr: usize = 0;
+        while vr < num_vars {
+            if erased[vr] == 1 {
+                if (votes[vr] & 0x0F) > 8 {
+                    bits[vr] = 1;
+                    erased[vr] = 0;
+                }
+                bits_fixed = bits_fixed.wrapping_add(1);
+            }
+            vr += 1;
+        }
+        if bits_fixed == p {
+            return iter;
+        }
+        iter += 1;
+    }
+
+    maxiters
+}
+
+/// Optimized end-to-end hard-decision bit-flipping LDPC decoder (including erasure preprocessing
+/// for punctured codes) with 32-wide `u8x32` AVX2 contiguous-run passes.
+/// Returns `bf_iters` in lower 32 bits and `erasure_iters` in upper 32 bits (when `maxiters < 2^31`).
+pub fn decode_bf_full_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_len: &[u32],
+    received: &[u8],
+    output: &mut [u8],
+    bits: &mut [u8],
+    erased: &mut [u8],
+    check_par: &mut [u8],
+    check_ecnt: &mut [u8],
+    var_viol: &mut [u8],
+    p: usize,
+    maxiters: usize,
+) -> u64
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length received.now * 8 + p ≡ length bits.old)
+        × (length bits.old ≡ 8 * length output.old)
+        × (length erased.old ≡ length bits.old)
+        × (length var_viol.old ≡ length bits.old)
+        × (length check_ecnt.old ≡ length check_par.old)
+        × (length bits.old < 1000000)
+        × (maxiters < 1000000)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length check_par.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length bits.old)
+    }
+    ensures {
+        (length output.new ≡ length output.old)
+        × (length bits.new ≡ length bits.old)
+        × (length erased.new ≡ length erased.old)
+        × (length check_par.new ≡ length check_par.old)
+        × (length check_ecnt.new ≡ length check_ecnt.old)
+        × (length var_viol.new ≡ length var_viol.old)
+    }
+{
+    let n_bytes = received.len();
+    let n = n_bytes * 8;
+    let num_checks = check_par.len();
+    let num_vars = bits.len();
+    let vzero = u8x32::splat(0);
+
+    unpack_bits_u8(received, bits, n_bytes);
+
+    let erasure_iters: usize = if p > 0 {
+        decode_erasures_bits_opt(
+            run_c, run_v, run_len, bits, erased, var_viol, check_par, check_ecnt, n, p, maxiters,
+        )
+    } else {
+        0
+    };
+
+    let mut iter: usize = 0;
+    while iter < maxiters {
+        let mut zc: usize = 0;
+        while zc + 32 <= num_checks {
+            unsafe { vzero.copy_to_slice_unchecked(check_par.split_at_mut(zc).1) };
+            zc += 32;
+        }
+        while zc < num_checks {
+            check_par[zc] = 0;
+            zc += 1;
+        }
+
+        let mut zv: usize = 0;
+        while zv + 32 <= num_vars {
+            unsafe { vzero.copy_to_slice_unchecked(var_viol.split_at_mut(zv).1) };
+            zv += 32;
+        }
+        while zv < num_vars {
+            var_viol[zv] = 0;
+            zv += 1;
+        }
+
+        decode_bf_pass1_opt(run_c, run_v, run_len, bits, check_par);
+        decode_bf_pass2_opt(run_c, run_v, run_len, check_par, var_viol);
+
+        let max_v = decode_bf_flip_opt(var_viol, bits);
+        if max_v == 0 {
+            pack_bits_u8(bits, output);
+            return ((erasure_iters as u64) << 32) | (iter as u64);
+        }
+        iter += 1;
+    }
+
+    pack_bits_u8(bits, output);
+    ((erasure_iters as u64) << 32) | (maxiters as u64)
+}
+
+#[test]
+fn test_labrador_ldpc_opt()
+    panics_only_if { ⊤ }
+{
+    let mut viol: [u8; 32] = [0; 32];
+    let mut bits: [u8; 32] = [0; 32];
+    viol[5] = 3;
+    viol[19] = 3;
+    viol[2] = 1;
+    let m = decode_bf_flip_opt(&viol, &mut bits);
+    assert_eq!(m, 3);
+    assert_eq!(bits[5], 1);
+    assert_eq!(bits[19], 1);
+    assert_eq!(bits[2], 0);
+}

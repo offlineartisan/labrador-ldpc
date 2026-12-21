@@ -1,0 +1,217 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.labrador_ldpc_opt.crate.given use
+    decode_bf_flip_opt-given, decode_bf_full_opt-given, decode_bf_pass1_opt-given,
+    decode_bf_pass2_opt-given, decode_erasures_bits_opt-given, decode_erasures_pass1_opt-given,
+    decode_erasures_pass2_opt-given, decode_ms_hard_out_opt-given, decode_ms_i16_opt-given,
+    decode_ms_pass1_i16_opt-given, decode_ms_pass2_i16_opt-given,
+    decode_ms_pass2_iter0_i16_opt-given, encode_parity_u64_opt-given, pack_bits_u8-given,
+    unpack_bits_u8-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub encode_parity_u64_opt {𝓁} : encode_parity_u64_opt-given {𝓁, _}
+encode_parity_u64_opt = record {
+  loop-z = λ now. (now.z ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-z-measure = λ now. now.row_len - now.z;
+  loop-z-2 = λ now. (now.z ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-z-2-measure = λ now. now.row_len - now.z;
+  loop-offset = λ now. (now.offset ≤ now.b) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-offset-measure = λ now. now.b - now.offset;
+  loop-crow = λ now. (now.crow ≤ now.num_crows) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-crow-measure = λ now. now.num_crows - now.crow;
+  loop-idx8 = λ now. (now.idx8 ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-idx8-measure = λ now. now.row_len - now.idx8;
+  loop-idx8-2 = λ now. (now.idx8 ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-idx8-2-measure = λ now. now.row_len - now.idx8;
+  loop-crow-2 = λ now. (now.crow ≤ now.num_crows) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-crow-2-measure = λ now. now.num_crows - now.crow;
+  loop-idx = λ now. (now.idx ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-idx-measure = λ now. now.row_len - now.idx;
+  loop-idx-2 = λ now. (now.idx ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-idx-2-measure = λ now. now.row_len - now.idx;
+  loop-crow-3 = λ now. (now.crow ≤ now.num_crows) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-crow-3-measure = λ now. now.num_crows - now.crow;
+  loop-idx_t = λ now. (now.idx_t ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-idx_t-measure = λ now. now.row_len - now.idx_t;
+  loop-block = λ now. (now.block ≤ now.num_blocks) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-block-measure = λ now. now.num_blocks - now.block;
+  loop-j = λ now. (now.j ≤ now.block_words) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-j-measure = λ now. now.block_words - now.j;
+  loop-j-then-b-ge64 = λ now. (now.j ≤ now.block_words) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-j-then-b-ge64-measure = λ now. now.block_words - now.j;
+  loop-r32 = λ now. (now.r32 ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-r32-measure = λ now. now.row_len - now.r32;
+  loop-r32-then-b-eq32 = λ now. (now.r32 ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-r32-then-b-eq32-measure = λ now. now.row_len - now.r32;
+  loop-r16 = λ now. (now.r16 ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-r16-measure = λ now. now.row_len - now.r16;
+  loop-w = λ now. (now.w ≤ now.row_len) × (length now.parity_u64.old ≡ length now.args.parity_u64.old) × (length now.parity_out.old ≡ length now.args.parity_out.old);
+  loop-w-measure = λ now. now.row_len - now.w;
+}
+
+abbrev pub decode_ms_pass1_i16_opt {𝓁} : decode_ms_pass1_i16_opt-given {𝓁, _}
+decode_ms_pass1_i16_opt = record {
+  loop-r = λ now. (length now.u.old ≡ length now.args.u.old) × (length now.va.old ≡ length now.args.va.old);
+  loop-r-measure = λ now. now.num_runs - now.r;
+  loop-k = λ now. (now.k ≤ now.len) × (length now.u.old ≡ length now.args.u.old) × (length now.va.old ≡ length now.args.va.old);
+  loop-k-measure = λ now. now.len - now.k;
+  loop-k-2 = λ now. (now.k ≤ now.len) × (length now.u.old ≡ length now.args.u.old) × (length now.va.old ≡ length now.args.va.old);
+  loop-k-2-measure = λ now. now.len - now.k;
+}
+
+abbrev pub decode_ms_pass2_iter0_i16_opt {𝓁} : decode_ms_pass2_iter0_i16_opt-given {𝓁, _}
+decode_ms_pass2_iter0_i16_opt = record {
+  loop-r = λ now. (length now.v.old ≡ length now.args.v.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-r-measure = λ now. now.num_runs - now.r;
+  loop-k = λ now. (now.k ≤ now.len) × (length now.v.old ≡ length now.args.v.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-k-measure = λ now. now.len - now.k;
+  loop-k-2 = λ now. (now.k ≤ now.len) × (length now.v.old ≡ length now.args.v.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-k-2-measure = λ now. now.len - now.k;
+}
+
+abbrev pub decode_ms_pass2_i16_opt {𝓁} : decode_ms_pass2_i16_opt-given {𝓁, _}
+decode_ms_pass2_i16_opt = record {
+  loop-r = λ now. (length now.v.old ≡ length now.args.v.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-r-measure = λ now. now.num_runs - now.r;
+  loop-k = λ now. (now.k ≤ now.len) × (length now.v.old ≡ length now.args.v.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-k-measure = λ now. now.len - now.k;
+  loop-k-2 = λ now. (now.k ≤ now.len) × (length now.v.old ≡ length now.args.v.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-k-2-measure = λ now. now.len - now.k;
+}
+
+abbrev pub decode_ms_hard_out_opt {𝓁} : decode_ms_hard_out_opt-given {𝓁, _}
+decode_ms_hard_out_opt = record {
+  loop-b = λ now. length now.output.old ≡ length now.args.output.old;
+  loop-b-measure = λ now. now.out_len - now.b;
+}
+
+abbrev pub decode_ms_i16_opt {𝓁} : decode_ms_i16_opt-given {𝓁, _}
+decode_ms_i16_opt = record {
+  loop-zv = λ now. (now.zv ≤ now.num_vars) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-zv-measure = λ now. now.num_vars - now.zv;
+  loop-zv-then-maxiters-eq0 = λ now. (now.zv ≤ now.num_vars) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-zv-then-maxiters-eq0-measure = λ now. now.num_vars - now.zv;
+  loop-iter = λ now. (now.iter ≤ now.maxiters) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-iter-measure = λ now. now.maxiters - now.iter;
+  loop-l0 = λ now. (now.l0 ≤ now.n) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-l0-measure = λ now. now.n - now.l0;
+  loop-l0-2 = λ now. (now.l0 ≤ now.n) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-l0-2-measure = λ now. now.n - now.l0;
+  loop-l1 = λ now. (now.l1 ≤ now.num_vars) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-l1-measure = λ now. now.num_vars - now.l1;
+  loop-l1-2 = λ now. (now.l1 ≤ now.num_vars) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-l1-2-measure = λ now. now.num_vars - now.l1;
+  loop-c0 = λ now. (now.c0 ≤ now.num_checks) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-c0-measure = λ now. now.num_checks - now.c0;
+  loop-c0-2 = λ now. (now.c0 ≤ now.num_checks) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-c0-2-measure = λ now. now.num_checks - now.c0;
+  loop-pc = λ now. (now.pc ≤ now.num_checks) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-pc-measure = λ now. now.num_checks - now.pc;
+  loop-pc-2 = λ now. (now.pc ≤ now.num_checks) × (length now.output.old ≡ length now.args.output.old) × (length now.u.old ≡ length now.args.u.old) × (length now.v.old ≡ length now.args.v.old) × (length now.va.old ≡ length now.args.va.old) × (length now.ui_min1.old ≡ length now.args.ui_min1.old) × (length now.ui_min2.old ≡ length now.args.ui_min2.old) × (length now.sgn_par.old ≡ length now.args.sgn_par.old);
+  loop-pc-2-measure = λ now. now.num_checks - now.pc;
+}
+
+abbrev pub decode_erasures_pass1_opt {𝓁} : decode_erasures_pass1_opt-given {𝓁, _}
+decode_erasures_pass1_opt = record {
+  loop-r = λ now. (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-r-measure = λ now. now.num_runs - now.r;
+  loop-k = λ now. (now.k ≤ now.len) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-k-measure = λ now. now.len - now.k;
+  loop-k-2 = λ now. (now.k ≤ now.len) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-k-2-measure = λ now. now.len - now.k;
+}
+
+abbrev pub decode_erasures_pass2_opt {𝓁} : decode_erasures_pass2_opt-given {𝓁, _}
+decode_erasures_pass2_opt = record {
+  loop-r = λ now. length now.votes.old ≡ length now.args.votes.old;
+  loop-r-measure = λ now. now.num_runs - now.r;
+  loop-k = λ now. (now.k ≤ now.len) × (length now.votes.old ≡ length now.args.votes.old);
+  loop-k-measure = λ now. now.len - now.k;
+  loop-k-2 = λ now. (now.k ≤ now.len) × (length now.votes.old ≡ length now.args.votes.old);
+  loop-k-2-measure = λ now. now.len - now.k;
+}
+
+abbrev pub decode_bf_pass1_opt {𝓁} : decode_bf_pass1_opt-given {𝓁, _}
+decode_bf_pass1_opt = record {
+  loop-r = λ now. length now.check_par.old ≡ length now.args.check_par.old;
+  loop-r-measure = λ now. now.num_runs - now.r;
+  loop-k = λ now. (now.k ≤ now.len) × (length now.check_par.old ≡ length now.args.check_par.old);
+  loop-k-measure = λ now. now.len - now.k;
+  loop-k-2 = λ now. (now.k ≤ now.len) × (length now.check_par.old ≡ length now.args.check_par.old);
+  loop-k-2-measure = λ now. now.len - now.k;
+}
+
+abbrev pub decode_bf_pass2_opt {𝓁} : decode_bf_pass2_opt-given {𝓁, _}
+decode_bf_pass2_opt = record {
+  loop-r = λ now. length now.var_viol.old ≡ length now.args.var_viol.old;
+  loop-r-measure = λ now. now.num_runs - now.r;
+  loop-k = λ now. (now.k ≤ now.len) × (length now.var_viol.old ≡ length now.args.var_viol.old);
+  loop-k-measure = λ now. now.len - now.k;
+  loop-k-2 = λ now. (now.k ≤ now.len) × (length now.var_viol.old ≡ length now.args.var_viol.old);
+  loop-k-2-measure = λ now. now.len - now.k;
+}
+
+abbrev pub decode_bf_flip_opt {𝓁} : decode_bf_flip_opt-given {𝓁, _}
+decode_bf_flip_opt = record {
+  loop-vi = λ now. (now.vi ≤ now.num_vars) × (length now.bits.old ≡ length now.args.bits.old);
+  loop-vi-measure = λ now. now.num_vars - now.vi;
+  loop-vi-2 = λ now. (now.vi ≤ now.num_vars) × (length now.bits.old ≡ length now.args.bits.old);
+  loop-vi-2-measure = λ now. now.num_vars - now.vi;
+  loop-fi = λ now. (now.fi ≤ now.num_vars) × (length now.bits.old ≡ length now.args.bits.old);
+  loop-fi-measure = λ now. now.num_vars - now.fi;
+  loop-fi-2 = λ now. (now.fi ≤ now.num_vars) × (length now.bits.old ≡ length now.args.bits.old);
+  loop-fi-2-measure = λ now. now.num_vars - now.fi;
+}
+
+abbrev pub unpack_bits_u8 {𝓁} : unpack_bits_u8-given {𝓁, _}
+unpack_bits_u8 = record {
+  loop-b = λ now. length now.bits.old ≡ length now.args.bits.old;
+  loop-b-measure = λ now. now.n_bytes - now.b;
+}
+
+abbrev pub pack_bits_u8 {𝓁} : pack_bits_u8-given {𝓁, _}
+pack_bits_u8 = record {
+  loop-b = λ now. length now.packed.old ≡ length now.args.packed.old;
+  loop-b-measure = λ now. now.plen - now.b;
+}
+
+abbrev pub decode_erasures_bits_opt {𝓁} : decode_erasures_bits_opt-given {𝓁, _}
+decode_erasures_bits_opt = record {
+  loop-i0 = λ now. (now.i0 ≤ now.n) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-i0-measure = λ now. now.n - now.i0;
+  loop-i0-2 = λ now. (now.i0 ≤ now.n) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-i0-2-measure = λ now. now.n - now.i0;
+  loop-i1 = λ now. (now.i1 ≤ now.num_vars) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-i1-measure = λ now. now.num_vars - now.i1;
+  loop-i1-2 = λ now. (now.i1 ≤ now.num_vars) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-i1-2-measure = λ now. now.num_vars - now.i1;
+  loop-iter = λ now. (now.iter ≤ now.maxiters) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-iter-measure = λ now. now.maxiters - now.iter;
+  loop-zc = λ now. (now.zc ≤ now.num_checks) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-zc-measure = λ now. now.num_checks - now.zc;
+  loop-zc-2 = λ now. (now.zc ≤ now.num_checks) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-zc-2-measure = λ now. now.num_checks - now.zc;
+  loop-zv = λ now. (now.zv ≤ now.num_vars) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-zv-measure = λ now. now.num_vars - now.zv;
+  loop-zv-2 = λ now. (now.zv ≤ now.num_vars) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-zv-2-measure = λ now. now.num_vars - now.zv;
+  loop-vr = λ now. (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.votes.old ≡ length now.args.votes.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old);
+  loop-vr-measure = λ now. now.num_vars - now.vr;
+}
+
+abbrev pub decode_bf_full_opt {𝓁} : decode_bf_full_opt-given {𝓁, _}
+decode_bf_full_opt = record {
+  loop-iter = λ now. (now.iter ≤ now.maxiters) × (length now.output.old ≡ length now.args.output.old) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old) × (length now.var_viol.old ≡ length now.args.var_viol.old);
+  loop-iter-measure = λ now. now.maxiters - now.iter;
+  loop-zc = λ now. (now.zc ≤ now.num_checks) × (length now.output.old ≡ length now.args.output.old) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old) × (length now.var_viol.old ≡ length now.args.var_viol.old);
+  loop-zc-measure = λ now. now.num_checks - now.zc;
+  loop-zc-2 = λ now. (now.zc ≤ now.num_checks) × (length now.output.old ≡ length now.args.output.old) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old) × (length now.var_viol.old ≡ length now.args.var_viol.old);
+  loop-zc-2-measure = λ now. now.num_checks - now.zc;
+  loop-zv = λ now. (now.zv ≤ now.num_vars) × (length now.output.old ≡ length now.args.output.old) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old) × (length now.var_viol.old ≡ length now.args.var_viol.old);
+  loop-zv-measure = λ now. now.num_vars - now.zv;
+  loop-zv-2 = λ now. (now.zv ≤ now.num_vars) × (length now.output.old ≡ length now.args.output.old) × (length now.bits.old ≡ length now.args.bits.old) × (length now.erased.old ≡ length now.args.erased.old) × (length now.check_par.old ≡ length now.args.check_par.old) × (length now.check_ecnt.old ≡ length now.args.check_ecnt.old) × (length now.var_viol.old ≡ length now.args.var_viol.old);
+  loop-zv-2-measure = λ now. now.num_vars - now.zv;
+}

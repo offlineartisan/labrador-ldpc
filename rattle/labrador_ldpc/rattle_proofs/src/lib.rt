@@ -1,0 +1,251 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for proved `labrador_ldpc` (CCSDS LDPC FEC) Regime A kernels.
+
+ghost { from native.List use get_or };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn labrador_ldpc_rattle_encode_u8_base(
+    data: &[u8],
+    gc: &[u64],
+    parity: &mut [u8],
+    num_crows: usize,
+    row_len: usize,
+    num_blocks: usize,
+    b_bytes: usize,
+)
+    requires {
+        (0 < b_bytes)
+        × (b_bytes < 100000)
+        × (num_crows < 100000)
+        × (row_len < 100000)
+        × (num_blocks < 100000)
+        × (num_crows * b_bytes ≤ length data.now)
+        × (num_crows * row_len ≤ length gc.now)
+        × (row_len * 8 ≤ length parity.old)
+        × (num_blocks * b_bytes ≤ length parity.old)
+    }
+    ensures { length parity.new ≡ length parity.old }
+{
+    labrador_ldpc_base::encode_parity_u8_base(
+        data, gc, parity, num_crows, row_len, num_blocks, b_bytes,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn labrador_ldpc_rattle_decode_erasures_base(
+    checks: &[u32],
+    vars: &[u32],
+    codeword: &mut [u8],
+    working: &mut [u8],
+    n_bytes: usize,
+    p: usize,
+    maxiters: usize,
+) -> usize
+    requires {
+        (length checks.now ≡ length vars.now)
+        × (n_bytes * 8 + p ≡ length working.old)
+        × (length working.old ≡ 8 * length codeword.old)
+        × (length working.old < 1000000)
+        × (length checks.now < 1000000)
+        × ((i : ℕ) → i < length checks.now → get_or checks.now i 0 < length working.old)
+        × ((i : ℕ) → i < length vars.now → get_or vars.now i 0 < length working.old)
+    }
+    ensures {
+        (length codeword.new ≡ length codeword.old)
+        × (length working.new ≡ length working.old)
+        × (result ≤ maxiters)
+    }
+{
+    labrador_ldpc_base::decode_erasures_base(checks, vars, codeword, working, n_bytes, p, maxiters)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn labrador_ldpc_rattle_decode_bf_base(
+    checks: &[u32],
+    vars: &[u32],
+    output: &mut [u8],
+    working: &mut [u8],
+    maxiters: usize,
+) -> usize
+    requires {
+        (length checks.now ≡ length vars.now)
+        × (length working.old ≡ 8 * length output.old)
+        × (length working.old < 1000000)
+        × (length checks.now < 1000000)
+        × ((i : ℕ) → i < length checks.now → get_or checks.now i 0 < length working.old)
+        × ((i : ℕ) → i < length vars.now → get_or vars.now i 0 < length working.old)
+    }
+    ensures {
+        (length output.new ≡ length output.old)
+        × (length working.new ≡ length working.old)
+        × (result ≤ maxiters)
+    }
+{
+    labrador_ldpc_base::decode_bf_base(checks, vars, output, working, maxiters)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn labrador_ldpc_rattle_decode_ms_i16_base(
+    checks: &[u32],
+    vars: &[u32],
+    llrs: &[i16],
+    output: &mut [u8],
+    u: &mut [i16],
+    v: &mut [i16],
+    va: &mut [i16],
+    ui_min1: &mut [i16],
+    ui_min2: &mut [i16],
+    ui_sgns: &mut [u8],
+    maxiters: usize,
+) -> usize
+    requires {
+        (length checks.now ≡ length vars.now)
+        × (length u.old ≡ length checks.now)
+        × (length v.old ≡ length checks.now)
+        × (length llrs.now ≤ length va.old)
+        × (length va.old ≡ 8 * length output.old)
+        × (length ui_min1.old ≡ length ui_min2.old)
+        × (length ui_min1.old ≡ 8 * length ui_sgns.old)
+        × (length ui_sgns.old ≤ length output.old)
+        × (length output.old < 1000000)
+        × (length checks.now < 1000000)
+        × ((i : ℕ) → i < length checks.now → get_or checks.now i 0 < length ui_min1.old)
+        × ((i : ℕ) → i < length vars.now → get_or vars.now i 0 < length va.old)
+    }
+    ensures {
+        (length output.new ≡ length output.old)
+        × (length u.new ≡ length u.old)
+        × (length v.new ≡ length v.old)
+        × (length va.new ≡ length va.old)
+        × (length ui_min1.new ≡ length ui_min1.old)
+        × (length ui_min2.new ≡ length ui_min2.old)
+        × (length ui_sgns.new ≡ length ui_sgns.old)
+        × (result ≤ maxiters)
+    }
+{
+    labrador_ldpc_base::decode_ms_i16_base(
+        checks, vars, llrs, output, u, v, va, ui_min1, ui_min2, ui_sgns, maxiters,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn labrador_ldpc_rattle_encode_u64_opt(
+    data: &[u8],
+    gc: &[u64],
+    parity_u64: &mut [u64],
+    parity_out: &mut [u8],
+    num_crows: usize,
+    row_len: usize,
+    num_blocks: usize,
+    b: usize,
+)
+    requires {
+        ((b ≡ 16) ⊎ (b ≡ 32) ⊎ (b ≡ 64) ⊎ (b ≡ 128) ⊎ (b ≡ 256) ⊎ (b ≡ 512))
+        × (num_crows < 100000)
+        × (row_len < 100000)
+        × (num_blocks < 100000)
+        × (num_crows * (b / 8) ≤ length data.now)
+        × (num_crows * row_len ≤ length gc.now)
+        × (row_len ≤ length parity_u64.old)
+        × (row_len * 8 ≤ length parity_out.old)
+        × (num_blocks * (b / 64) ≤ row_len)
+    }
+    ensures {
+        (length parity_u64.new ≡ length parity_u64.old)
+        × (length parity_out.new ≡ length parity_out.old)
+    }
+{
+    labrador_ldpc_opt::encode_parity_u64_opt(
+        data, gc, parity_u64, parity_out, num_crows, row_len, num_blocks, b,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn labrador_ldpc_rattle_decode_bf_full_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_len: &[u32],
+    received: &[u8],
+    output: &mut [u8],
+    bits: &mut [u8],
+    erased: &mut [u8],
+    check_par: &mut [u8],
+    check_ecnt: &mut [u8],
+    var_viol: &mut [u8],
+    p: usize,
+    maxiters: usize,
+) -> u64
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length received.now * 8 + p ≡ length bits.old)
+        × (length bits.old ≡ 8 * length output.old)
+        × (length erased.old ≡ length bits.old)
+        × (length var_viol.old ≡ length bits.old)
+        × (length check_ecnt.old ≡ length check_par.old)
+        × (length bits.old < 1000000)
+        × (maxiters < 1000000)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length check_par.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length bits.old)
+    }
+    ensures {
+        (length output.new ≡ length output.old)
+        × (length bits.new ≡ length bits.old)
+        × (length erased.new ≡ length erased.old)
+        × (length check_par.new ≡ length check_par.old)
+        × (length check_ecnt.new ≡ length check_ecnt.old)
+        × (length var_viol.new ≡ length var_viol.old)
+    }
+{
+    labrador_ldpc_opt::decode_bf_full_opt(
+        run_c, run_v, run_len, received, output, bits, erased, check_par, check_ecnt, var_viol, p, maxiters,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn labrador_ldpc_rattle_decode_ms_i16_opt(
+    run_c: &[u32],
+    run_v: &[u32],
+    run_e: &[u32],
+    run_len: &[u32],
+    llrs: &[i16],
+    output: &mut [u8],
+    u: &mut [i16],
+    v: &mut [i16],
+    va: &mut [i16],
+    ui_min1: &mut [i16],
+    ui_min2: &mut [i16],
+    sgn_par: &mut [i16],
+    maxiters: usize,
+) -> usize
+    requires {
+        (length run_c.now ≡ length run_v.now)
+        × (length run_c.now ≡ length run_e.now)
+        × (length run_c.now ≡ length run_len.now)
+        × (length u.old ≡ length v.old)
+        × (length llrs.now ≤ length va.old)
+        × (length va.old ≡ 8 * length output.old)
+        × (length ui_min1.old ≡ length ui_min2.old)
+        × (length sgn_par.old ≡ length ui_min1.old)
+        × (length output.old < 1000000)
+        × ((i : ℕ) → i < length run_c.now → get_or run_c.now i 0 + get_or run_len.now i 0 ≤ length ui_min1.old)
+        × ((i : ℕ) → i < length run_v.now → get_or run_v.now i 0 + get_or run_len.now i 0 ≤ length va.old)
+        × ((i : ℕ) → i < length run_e.now → get_or run_e.now i 0 + get_or run_len.now i 0 ≤ length u.old)
+    }
+    ensures {
+        (length output.new ≡ length output.old)
+        × (length u.new ≡ length u.old)
+        × (length v.new ≡ length v.old)
+        × (length va.new ≡ length va.old)
+        × (length ui_min1.new ≡ length ui_min1.old)
+        × (length ui_min2.new ≡ length ui_min2.old)
+        × (length sgn_par.new ≡ length sgn_par.old)
+        × (result ≤ maxiters)
+    }
+{
+    labrador_ldpc_opt::decode_ms_i16_opt(
+        run_c, run_v, run_e, run_len, llrs, output, u, v, va, ui_min1, ui_min2, sgn_par, maxiters,
+    )
+}

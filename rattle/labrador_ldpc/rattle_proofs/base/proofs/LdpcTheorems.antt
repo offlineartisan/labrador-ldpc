@@ -1,0 +1,52 @@
+-- Mechanized Algebraic & Arithmetic Theorems for `labrador_ldpc` (Regime A exact LDPC invariants).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
+from RattleGenerated.Prelude use Bool, cond, eqb, false, max, min, pos, true, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌, bit_xor
+from RattleIntegers.Proofs.Integer use integers
+from native.Bits use bit_xor-zero, bit_xor_assoc, bit_xor_cancel_right, bit_xor_comm
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- 1. GF(2) XOR involution: (a ^ b) ^ b == a
+pub gf2-xor-involution : (a b : ℕ) → bit_xor (bit_xor a b) b ≡ a
+gf2-xor-involution a b = bit_xor_cancel_right a b
+
+-- 2. GF(2) XOR commutativity: a ^ b == b ^ a
+pub gf2-xor-comm : (a b : ℕ) → bit_xor a b ≡ bit_xor b a
+gf2-xor-comm a b = bit_xor_comm a b
+
+-- 3. GF(2) XOR associativity: (a ^ b) ^ c == a ^ (b ^ c)
+pub gf2-xor-assoc : (a b c : ℕ) → bit_xor (bit_xor a b) c ≡ bit_xor a (bit_xor b c)
+gf2-xor-assoc a b c = bit_xor_assoc a b c
+
+-- 4. GF(2) XOR right identity: a ^ 0 == a
+pub gf2-xor-zero : (a : ℕ) → bit_xor a 0 ≡ a
+gf2-xor-zero a = bit_xor-zero a
+
+-- 5. Circulant rotation index stays strictly within [0, b)
+pub circulant-rot-in-bounds : (b x k : ℕ) → 0 < b → (x + k) % b < b
+circulant-rot-in-bounds b x k hb = grind
+
+-- 6. Circulant single-step left/right rotation round-trip bijectivity
+pub circulant-rot-bijective : (b x : ℕ) → 0 < b → x < b → (((x + 1) % b) + (b - 1)) % b ≡ x
+circulant-rot-bijective b x hb hx = grind
+
+-- 7. Min-sum double sign-flip involution over Z
+pub minsum-sign-involution : (x : ℤ) → (pos 0 -ℤ (pos 0 -ℤ x)) ≡ x
+minsum-sign-involution x = grind integers
+
+-- 8. Min-sum second-minimum exclusion preserves the lower bound m1 <= result
+pub minsum-excl-lower-bound : (v m1 m2 : ℕ) → m1 ≤ m2 → m1 ≤ cond (eqb v m1) m2 m1
+minsum-excl-lower-bound v m1 m2 hle = grind
+
+-- 9. Min-sum saturating i16 zero-subtraction identity (justifies iter==0 Pass 1 fusion)
+pub minsum-zero-sub-id : (x : ℤ) → (x -ℤ pos 0) ≡ x
+minsum-zero-sub-id x = grind integers
+
+-- 10. Min-sum saturating i16 abs stays within [0, 32767] so negation never overflows i16
+pub minsum-sat-abs-neg-safe : (m : ℤ) → (pos 0 ≤ℤ m) → (m ≤ℤ pos 32767) →
+    ((pos 0 -ℤ pos 32768) ≤ℤ (pos 0 -ℤ m)) × ((pos 0 -ℤ m) ≤ℤ pos 32767)
+minsum-sat-abs-neg-safe m h0 h1 = grind integers
+
+-- 11. Bit-flipping violation max monotonicity (justifies post-pass SIMD max reduction)
+pub bf-max-monotone : (m a b : ℕ) → a ≤ b → max m a ≤ max m b
+bf-max-monotone m a b hab = grind

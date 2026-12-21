@@ -1,0 +1,18 @@
+{
+  "slug": "labrador_ldpc",
+  "upstream_repo": "adamgreig/labrador-ldpc",
+  "upstream_commit": "61be8c0794a62ea24b8dd8df426b8d5550dfde3b",
+  "regime": "A",
+  "contract": "0 differing bytes on encode, decode_bf, and decode_ms (i16) across all 9 CCSDS LDPC codes",
+  "cases": [
+    {"name": "tc128", "k_bytes": 8, "n_bytes": 16, "bf_ok": true, "bf_iters": 1, "ms_ok": true, "ms_iters": 1},
+    {"name": "tc256", "k_bytes": 16, "n_bytes": 32, "bf_ok": true, "bf_iters": 2, "ms_ok": true, "ms_iters": 1},
+    {"name": "tc512", "k_bytes": 32, "n_bytes": 64, "bf_ok": true, "bf_iters": 2, "ms_ok": true, "ms_iters": 1},
+    {"name": "tm1280", "k_bytes": 128, "n_bytes": 160, "bf_ok": true, "bf_iters": 10, "ms_ok": true, "ms_iters": 5},
+    {"name": "tm1536", "k_bytes": 128, "n_bytes": 192, "bf_ok": true, "bf_iters": 6, "ms_ok": true, "ms_iters": 5},
+    {"name": "tm2048", "k_bytes": 128, "n_bytes": 256, "bf_ok": true, "bf_iters": 7, "ms_ok": true, "ms_iters": 4},
+    {"name": "tm5120", "k_bytes": 512, "n_bytes": 640, "bf_ok": true, "bf_iters": 8, "ms_ok": true, "ms_iters": 6},
+    {"name": "tm6144", "k_bytes": 512, "n_bytes": 768, "bf_ok": true, "bf_iters": 7, "ms_ok": true, "ms_iters": 6},
+    {"name": "tm8192", "k_bytes": 512, "n_bytes": 1024, "bf_ok": true, "bf_iters": 5, "ms_ok": true, "ms_iters": 5}
+  ]
+}

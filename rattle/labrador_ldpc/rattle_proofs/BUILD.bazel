@@ -1,0 +1,32 @@
+load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_join", "rattle_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+rattle_library(
+    name = "labrador_ldpc_bridge",
+    deps = [
+        "@rattle//library/std",
+        "//labrador_ldpc/base:labrador_ldpc_base",
+        "//labrador_ldpc/opt:labrador_ldpc_opt",
+    ],
+)
+
+rattle_exports(
+    name = "exports",
+    crate = ":labrador_ldpc_bridge",
+)
+
+cc_binary(
+    name = "image",
+    linkshared = True,
+    linkopts = ["-fuse-ld=bfd"],
+    tags = ["manual"],
+    deps = [":exports"],
+)
+
+rattle_join(
+    name = "liblabrador_ldpc_rattle.so",
+    crate = ":labrador_ldpc_bridge",
+    image = ":image",
+    o3 = True,
+    whole_program = True,
+)

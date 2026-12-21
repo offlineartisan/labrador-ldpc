@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "labrador_ldpc_base",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "labrador_ldpc_base_test",
+    crate = ":labrador_ldpc_base",
+)

@@ -1,0 +1,583 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Baseline proved Regime A kernels for `labrador_ldpc` (CCSDS LDPC FEC).
+
+ghost { from native.List use get_or };
+
+#[inline(always)]
+pub fn sat_add_i16(a: i16, b: i16) -> i16
+    ensures {
+        ((pos 0 -ℤ pos 32768) ≤ℤ result) × (result ≤ℤ pos 32767)
+    }
+{
+    let s: i32 = (a as i32) + (b as i32);
+    if s > 32767 {
+        32767
+    } else if s < -32768 {
+        -32768
+    } else {
+        s as i16
+    }
+}
+
+#[inline(always)]
+pub fn sat_sub_i16(a: i16, b: i16) -> i16
+    ensures {
+        ((pos 0 -ℤ pos 32768) ≤ℤ result) × (result ≤ℤ pos 32767)
+    }
+{
+    let s: i32 = (a as i32) - (b as i32);
+    if s > 32767 {
+        32767
+    } else if s < -32768 {
+        -32768
+    } else {
+        s as i16
+    }
+}
+
+#[inline(always)]
+pub fn sat_abs_i16(a: i16) -> i16
+    ensures {
+        (pos 0 ≤ℤ result) × (result ≤ℤ pos 32767)
+    }
+{
+    let x: i32 = a as i32;
+    let abs_x: i32 = if x < 0 { -x } else { x };
+    if abs_x > 32767 {
+        32767
+    } else {
+        abs_x as i16
+    }
+}
+
+/// Baseline byte-oriented systematic CCSDS LDPC parity encoder matching upstream `EncodeInto for u8`.
+pub fn encode_parity_u8_base(
+    data: &[u8],
+    gc: &[u64],
+    parity: &mut [u8],
+    num_crows: usize,
+    row_len: usize,
+    num_blocks: usize,
+    b_bytes: usize,
+)
+    requires {
+        (0 < b_bytes)
+        × (b_bytes < 100000)
+        × (num_crows < 100000)
+        × (row_len < 100000)
+        × (num_blocks < 100000)
+        × (num_crows * b_bytes ≤ length data.now)
+        × (num_crows * row_len ≤ length gc.now)
+        × (row_len * 8 ≤ length parity.old)
+        × (num_blocks * b_bytes ≤ length parity.old)
+    }
+    ensures {
+        length parity.new ≡ length parity.old
+    }
+{
+    let plen = parity.len();
+    let mut z: usize = 0;
+    while z < plen {
+        parity[z] = 0;
+        z += 1;
+    }
+
+    let b = b_bytes * 8;
+    let mut offset: usize = 0;
+    while offset < b {
+        let off_byte = offset >> 3;
+        let off_shift = 7 - (offset & 7);
+        let mut crow: usize = 0;
+        while crow < num_crows {
+            let dbyte = data[crow * b_bytes + off_byte];
+            if ((dbyte >> off_shift) & 1) == 1 {
+                let gbase = crow * row_len;
+                let mut idx: usize = 0;
+                while idx < row_len {
+                    let circ = gc[gbase + idx];
+                    let pbase = idx * 8;
+                    parity[pbase + 7] = parity[pbase + 7] ^ ((circ & 0xFF) as u8);
+                    parity[pbase + 6] = parity[pbase + 6] ^ (((circ >> 8) & 0xFF) as u8);
+                    parity[pbase + 5] = parity[pbase + 5] ^ (((circ >> 16) & 0xFF) as u8);
+                    parity[pbase + 4] = parity[pbase + 4] ^ (((circ >> 24) & 0xFF) as u8);
+                    parity[pbase + 3] = parity[pbase + 3] ^ (((circ >> 32) & 0xFF) as u8);
+                    parity[pbase + 2] = parity[pbase + 2] ^ (((circ >> 40) & 0xFF) as u8);
+                    parity[pbase + 1] = parity[pbase + 1] ^ (((circ >> 48) & 0xFF) as u8);
+                    parity[pbase + 0] = parity[pbase + 0] ^ (((circ >> 56) & 0xFF) as u8);
+                    idx += 1;
+                }
+            }
+            crow += 1;
+        }
+
+        let mut block: usize = 0;
+        while block < num_blocks {
+            let base = block * b_bytes;
+            let mut carry = parity[base] >> 7;
+            let mut j: usize = b_bytes;
+            while j > 0 {
+                j -= 1;
+                let cur = parity[base + j];
+                let c = cur >> 7;
+                parity[base + j] = (cur << 1) | carry;
+                carry = c;
+            }
+            block += 1;
+        }
+        offset += 1;
+    }
+}
+
+/// Baseline hard erasure decoder for punctured CCSDS LDPC codes.
+pub fn decode_erasures_base(
+    checks: &[u32],
+    vars: &[u32],
+    codeword: &mut [u8],
+    working: &mut [u8],
+    n_bytes: usize,
+    p: usize,
+    maxiters: usize,
+) -> usize
+    requires {
+        (length checks.now ≡ length vars.now)
+        × (n_bytes * 8 + p ≡ length working.old)
+        × (length working.old ≡ 8 * length codeword.old)
+        × (length working.old < 1000000)
+        × (length checks.now < 1000000)
+        × ((i : ℕ) → i < length checks.now → get_or checks.now i 0 < length working.old)
+        × ((i : ℕ) → i < length vars.now → get_or vars.now i 0 < length working.old)
+    }
+    ensures {
+        (length codeword.new ≡ length codeword.old)
+        × (length working.new ≡ length working.old)
+        × (result ≤ maxiters)
+    }
+{
+    let n = n_bytes * 8;
+    let total_vars = working.len();
+    let num_edges = checks.len();
+
+    let mut i0: usize = 0;
+    while i0 < n {
+        working[i0] = 0x00;
+        i0 += 1;
+    }
+    let mut i1: usize = n;
+    while i1 < total_vars {
+        working[i1] = 0x10;
+        i1 += 1;
+    }
+    let cw_len = codeword.len();
+    let mut i2: usize = n_bytes;
+    while i2 < cw_len {
+        codeword[i2] = 0x00;
+        i2 += 1;
+    }
+
+    let mut bits_fixed: usize = 0;
+    let mut iter: usize = 0;
+    while iter < maxiters {
+        let mut r: usize = 0;
+        while r < total_vars {
+            working[r] = (working[r] & 0x10) | 0x08;
+            r += 1;
+        }
+
+        let mut e1: usize = 0;
+        while e1 < num_edges {
+            let check = checks[e1] as usize;
+            let var = vars[e1] as usize;
+            if (working[var] & 0x10) == 0x10 {
+                let ec = working[check] & 0x60;
+                if ec == 0x00 {
+                    working[check] = working[check] | 0x20;
+                } else if ec == 0x20 {
+                    working[check] = working[check] | 0x40;
+                }
+            } else if ((codeword[var >> 3] >> (7 - (var & 7))) & 1) == 1 {
+                working[check] = working[check] ^ 0x80;
+            }
+            e1 += 1;
+        }
+
+        let mut e2: usize = 0;
+        while e2 < num_edges {
+            let check = checks[e2] as usize;
+            let var = vars[e2] as usize;
+            if (working[var] & 0x10) == 0x10 && (working[check] & 0x60) == 0x20 {
+                if (working[check] & 0x80) == 0x80 {
+                    working[var] = working[var].wrapping_add(1);
+                } else {
+                    working[var] = working[var].wrapping_sub(1);
+                }
+            }
+            e2 += 1;
+        }
+
+        let mut vr: usize = 0;
+        while vr < total_vars {
+            if (working[vr] & 0x10) == 0x10 {
+                if (working[vr] & 0x0F) > 0x08 {
+                    codeword[vr >> 3] = codeword[vr >> 3] | (1u8 << (7 - (vr & 7)));
+                    working[vr] = working[vr] & 0xEF;
+                }
+                bits_fixed = bits_fixed.wrapping_add(1);
+            }
+            vr += 1;
+        }
+
+        if bits_fixed == p {
+            return iter;
+        }
+        iter += 1;
+    }
+
+    maxiters
+}
+
+/// Baseline hard-decision bit-flipping LDPC decoder.
+pub fn decode_bf_base(
+    checks: &[u32],
+    vars: &[u32],
+    output: &mut [u8],
+    working: &mut [u8],
+    maxiters: usize,
+) -> usize
+    requires {
+        (length checks.now ≡ length vars.now)
+        × (length working.old ≡ 8 * length output.old)
+        × (length working.old < 1000000)
+        × (length checks.now < 1000000)
+        × ((i : ℕ) → i < length checks.now → get_or checks.now i 0 < length working.old)
+        × ((i : ℕ) → i < length vars.now → get_or vars.now i 0 < length working.old)
+    }
+    ensures {
+        (length output.new ≡ length output.old)
+        × (length working.new ≡ length working.old)
+        × (result ≤ maxiters)
+    }
+{
+    let total_vars = working.len();
+    let num_edges = checks.len();
+
+    let mut iter: usize = 0;
+    while iter < maxiters {
+        let mut z: usize = 0;
+        while z < total_vars {
+            working[z] = 0;
+            z += 1;
+        }
+
+        let mut e1: usize = 0;
+        while e1 < num_edges {
+            let check = checks[e1] as usize;
+            let var = vars[e1] as usize;
+            if ((output[var >> 3] >> (7 - (var & 7))) & 1) == 1 {
+                working[check] = working[check] ^ 0x80;
+            }
+            e1 += 1;
+        }
+
+        let mut max_violations: u8 = 0;
+        let mut e2: usize = 0;
+        while e2 < num_edges {
+            let check = checks[e2] as usize;
+            let var = vars[e2] as usize;
+            if (working[check] & 0x80) == 0x80 {
+                working[var] = working[var].wrapping_add(1);
+                let vcnt = working[var] & 0x7F;
+                if vcnt > max_violations {
+                    max_violations = vcnt;
+                }
+            }
+            e2 += 1;
+        }
+
+        if max_violations == 0 {
+            return iter;
+        }
+
+        let mut vr: usize = 0;
+        while vr < total_vars {
+            if (working[vr] & 0x7F) == max_violations {
+                output[vr >> 3] = output[vr >> 3] ^ (1u8 << (7 - (vr & 7)));
+            }
+            vr += 1;
+        }
+        iter += 1;
+    }
+
+    maxiters
+}
+
+/// Baseline min-sum Pass 1: check-to-variable messages `u` and marginal accumulation `va`.
+#[inline(always)]
+pub fn decode_ms_pass1_base(
+    checks: &[u32],
+    vars: &[u32],
+    v: &[i16],
+    ui_min1: &[i16],
+    ui_min2: &[i16],
+    ui_sgns: &[u8],
+    u: &mut [i16],
+    va: &mut [i16],
+)
+    requires {
+        (length checks.now ≡ length vars.now)
+        × (length v.now ≡ length checks.now)
+        × (length u.old ≡ length checks.now)
+        × (length ui_min1.now ≡ length ui_min2.now)
+        × (length ui_min1.now ≡ 8 * length ui_sgns.now)
+        × ((i : ℕ) → i < length checks.now → get_or checks.now i 0 < length ui_min1.now)
+        × ((i : ℕ) → i < length vars.now → get_or vars.now i 0 < length va.old)
+    }
+    ensures {
+        (length u.new ≡ length u.old)
+        × (length va.new ≡ length va.old)
+    }
+{
+    let num_edges = checks.len();
+    let mut e1: usize = 0;
+    while e1 < num_edges {
+        let check = checks[e1] as usize;
+        let var = vars[e1] as usize;
+        let v_val = v[e1];
+        let v_abs = sat_abs_i16(v_val);
+        let mut u_val = if v_abs == ui_min1[check] {
+            ui_min2[check]
+        } else {
+            ui_min1[check]
+        };
+        if ((ui_sgns[check >> 3] >> (check & 7)) & 1) == 1 {
+            u_val = 0_i16.wrapping_sub(u_val);
+        }
+        if v_val < 0 {
+            u_val = 0_i16.wrapping_sub(u_val);
+        }
+        u[e1] = u_val;
+        va[var] = sat_add_i16(va[var], u_val);
+        e1 += 1;
+    }
+}
+
+/// Baseline min-sum Pass 2: variable-to-check messages `v`, min1/min2, signs, and parity checks.
+#[inline(always)]
+pub fn decode_ms_pass2_base(
+    checks: &[u32],
+    vars: &[u32],
+    u: &[i16],
+    va: &[i16],
+    v: &mut [i16],
+    ui_min1: &mut [i16],
+    ui_min2: &mut [i16],
+    ui_sgns: &mut [u8],
+    parities: &mut [u8],
+)
+    requires {
+        (length checks.now ≡ length vars.now)
+        × (length u.now ≡ length checks.now)
+        × (length v.old ≡ length checks.now)
+        × (length ui_min1.old ≡ length ui_min2.old)
+        × (length ui_min1.old ≡ 8 * length ui_sgns.old)
+        × (length ui_sgns.old ≤ length parities.old)
+        × ((i : ℕ) → i < length checks.now → get_or checks.now i 0 < length ui_min1.old)
+        × ((i : ℕ) → i < length vars.now → get_or vars.now i 0 < length va.now)
+    }
+    ensures {
+        (length v.new ≡ length v.old)
+        × (length ui_min1.new ≡ length ui_min1.old)
+        × (length ui_min2.new ≡ length ui_min2.old)
+        × (length ui_sgns.new ≡ length ui_sgns.old)
+        × (length parities.new ≡ length parities.old)
+    }
+{
+    let num_edges = checks.len();
+    let mut e2: usize = 0;
+    while e2 < num_edges {
+        let check = checks[e2] as usize;
+        let var = vars[e2] as usize;
+        let va_val = va[var];
+        let new_v_ai = sat_sub_i16(va_val, u[e2]);
+        let old_v = v[e2];
+        let new_v = if (new_v_ai < 0) == (old_v < 0) || old_v == 0 {
+            new_v_ai
+        } else {
+            0
+        };
+        v[e2] = new_v;
+        let v_abs = sat_abs_i16(new_v);
+        if v_abs < ui_min1[check] {
+            ui_min2[check] = ui_min1[check];
+            ui_min1[check] = v_abs;
+        } else if v_abs < ui_min2[check] {
+            ui_min2[check] = v_abs;
+        }
+        if new_v < 0 {
+            ui_sgns[check >> 3] = ui_sgns[check >> 3] ^ (1u8 << (check & 7));
+        }
+        if va_val < 0 {
+            parities[check >> 3] = parities[check >> 3] ^ (1u8 << (check & 7));
+        }
+        e2 += 1;
+    }
+}
+
+/// Baseline min-sum hard-decision bit packing from `va` into `output`.
+#[inline(always)]
+pub fn decode_ms_hard_out_base(va: &[i16], output: &mut [u8])
+    requires {
+        length va.now ≡ 8 * length output.old
+    }
+    ensures {
+        length output.new ≡ length output.old
+    }
+{
+    let out_len = output.len();
+    let num_vars = va.len();
+    let mut o0: usize = 0;
+    while o0 < out_len {
+        output[o0] = 0;
+        o0 += 1;
+    }
+    let mut vr: usize = 0;
+    while vr < num_vars {
+        if va[vr] < 0 {
+            output[vr >> 3] = output[vr >> 3] | (1u8 << (7 - (vr & 7)));
+        }
+        vr += 1;
+    }
+}
+
+/// Baseline soft-decision modified min-sum LDPC decoder (`i16` LLRs).
+pub fn decode_ms_i16_base(
+    checks: &[u32],
+    vars: &[u32],
+    llrs: &[i16],
+    output: &mut [u8],
+    u: &mut [i16],
+    v: &mut [i16],
+    va: &mut [i16],
+    ui_min1: &mut [i16],
+    ui_min2: &mut [i16],
+    ui_sgns: &mut [u8],
+    maxiters: usize,
+) -> usize
+    requires {
+        (length checks.now ≡ length vars.now)
+        × (length u.old ≡ length checks.now)
+        × (length v.old ≡ length checks.now)
+        × (length llrs.now ≤ length va.old)
+        × (length va.old ≡ 8 * length output.old)
+        × (length ui_min1.old ≡ length ui_min2.old)
+        × (length ui_min1.old ≡ 8 * length ui_sgns.old)
+        × (length ui_sgns.old ≤ length output.old)
+        × (length output.old < 1000000)
+        × (length checks.now < 1000000)
+        × ((i : ℕ) → i < length checks.now → get_or checks.now i 0 < length ui_min1.old)
+        × ((i : ℕ) → i < length vars.now → get_or vars.now i 0 < length va.old)
+    }
+    ensures {
+        (length output.new ≡ length output.old)
+        × (length u.new ≡ length u.old)
+        × (length v.new ≡ length v.old)
+        × (length va.new ≡ length va.old)
+        × (length ui_min1.new ≡ length ui_min1.old)
+        × (length ui_min2.new ≡ length ui_min2.old)
+        × (length ui_sgns.new ≡ length ui_sgns.old)
+        × (result ≤ maxiters)
+    }
+{
+    let num_edges = checks.len();
+    let n = llrs.len();
+    let num_vars = va.len();
+    let num_checks = ui_min1.len();
+    let sgn_len = ui_sgns.len();
+    let out_len = output.len();
+
+    let mut zs: usize = 0;
+    while zs < sgn_len {
+        ui_sgns[zs] = 0;
+        zs += 1;
+    }
+    let mut ze: usize = 0;
+    while ze < num_edges {
+        u[ze] = 0;
+        v[ze] = 0;
+        ze += 1;
+    }
+    let mut zv: usize = 0;
+    while zv < num_vars {
+        va[zv] = 0;
+        zv += 1;
+    }
+    let mut zc: usize = 0;
+    while zc < num_checks {
+        ui_min1[zc] = 0;
+        ui_min2[zc] = 0;
+        zc += 1;
+    }
+
+    let mut iter: usize = 0;
+    while iter < maxiters {
+        let mut l0: usize = 0;
+        while l0 < n {
+            va[l0] = llrs[l0];
+            l0 += 1;
+        }
+        let mut l1: usize = n;
+        while l1 < num_vars {
+            va[l1] = 0;
+            l1 += 1;
+        }
+
+        decode_ms_pass1_base(checks, vars, v, ui_min1, ui_min2, ui_sgns, u, va);
+
+        let mut c0: usize = 0;
+        while c0 < num_checks {
+            ui_min1[c0] = 32767;
+            ui_min2[c0] = 32767;
+            c0 += 1;
+        }
+        let mut s0: usize = 0;
+        while s0 < sgn_len {
+            ui_sgns[s0] = 0;
+            s0 += 1;
+        }
+        let mut p0: usize = 0;
+        while p0 < out_len {
+            output[p0] = 0;
+            p0 += 1;
+        }
+
+        decode_ms_pass2_base(checks, vars, u, va, v, ui_min1, ui_min2, ui_sgns, output);
+
+        let mut any_par: u8 = 0;
+        let mut pc: usize = 0;
+        while pc < out_len {
+            any_par = any_par | output[pc];
+            pc += 1;
+        }
+        if any_par == 0 {
+            decode_ms_hard_out_base(va, output);
+            return iter;
+        }
+
+        iter += 1;
+    }
+
+    decode_ms_hard_out_base(va, output);
+    maxiters
+}
+
+#[test]
+fn test_labrador_ldpc_base()
+    panics_only_if { ⊤ }
+{
+    assert_eq!(sat_add_i16(30000, 10000), 32767);
+    assert_eq!(sat_add_i16(-30000, -10000), -32768);
+    assert_eq!(sat_sub_i16(-30000, 10000), -32768);
+    assert_eq!(sat_abs_i16(-32768), 32767);
+    assert_eq!(sat_abs_i16(-42), 42);
+}

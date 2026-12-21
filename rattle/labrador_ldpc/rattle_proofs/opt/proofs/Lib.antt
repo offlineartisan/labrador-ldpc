@@ -1,0 +1,31 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.labrador_ldpc_opt.crate.needs use
+    decode_ms_pass2_i16_opt-prove-goal, encode_parity_u64_opt-prove-goal
+from native.List use get_elem?-eq-get_or, length-set
+from native.Nat use mul-le-mul_left
+
+pub ruleset default_tactic = (with_elements, auto, lanes, length-set)
+
+pub encode_parity_u64_opt-prove {𝓁} : encode_parity_u64_opt-prove-goal {𝓁}
+encode_parity_u64_opt-prove known =
+    let hmul = mul-le-mul_left {m = known.loop-crow.crow + 8} {n = known.args.num_crows} known.args.row_len omega in
+    omega (hmul, known.gb7.is, known.requires)
+
+pub decode_ms_pass2_i16_opt-prove {𝓁} : decode_ms_pass2_i16_opt-prove-goal {𝓁}
+decode_ms_pass2_i16_opt-prove known =
+    let r = known.loop-r.r in
+    let hc = known.requires.6 r omega in
+    let hv = known.requires.7 r omega in
+    let he = known.requires.8 r omega in
+    grind only (
+        hc, hv, he, get_elem?-eq-get_or,
+        known.c0.is, known.v0.is, known.e0.is, known.len.is,
+        known.element-run_c.is, known.element-run_v.is, known.element-run_e.is, known.element-run_len.is,
+        known.loop-r.ui_min1-keeps_length, known.loop-r.v-keeps_length,
+        known.loop-r-test.is, known.len-num_runs.ensures.value, known.requires.0, known.requires.1, known.requires.2
+    )

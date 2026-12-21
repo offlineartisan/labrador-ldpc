@@ -1,0 +1,65 @@
+{
+  "slug": "labrador_ldpc",
+  "rounds": 15,
+  "seed": 20261221,
+  "cpu": 0,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "summary": {
+    "encode_tm2048": {
+      "orig_us": 23.048,
+      "rattle_opt_us": 3.328,
+      "backport_us": 4.113,
+      "rattle_speedup": 6.925480769230769,
+      "backport_speedup": 5.603695599319231,
+      "capture_pct": 96.01926977687627
+    },
+    "encode_tm8192": {
+      "orig_us": 358.475,
+      "rattle_opt_us": 33.157,
+      "backport_us": 43.907,
+      "rattle_speedup": 10.811442530988934,
+      "backport_speedup": 8.164415696813721,
+      "capture_pct": 96.69554097836578
+    },
+    "decode_bf_tm2048": {
+      "orig_us": 294.301,
+      "rattle_opt_us": 8.356,
+      "backport_us": 15.258,
+      "rattle_speedup": 35.22032072762087,
+      "backport_speedup": 19.288307772971557,
+      "capture_pct": 97.58624910384864
+    },
+    "decode_bf_tm8192": {
+      "orig_us": 1170.597,
+      "rattle_opt_us": 17.259,
+      "backport_us": 42.755,
+      "rattle_speedup": 67.82530853467756,
+      "backport_speedup": 27.379183721202196,
+      "capture_pct": 97.7893731065828
+    },
+    "decode_ms_i16_tm2048": {
+      "orig_us": 571.831,
+      "rattle_opt_us": 17.788,
+      "backport_us": 60.336,
+      "rattle_speedup": 32.147009219698674,
+      "backport_speedup": 9.477442985945373,
+      "capture_pct": 92.32045166169412
+    },
+    "decode_ms_i16_tm8192": {
+      "orig_us": 2900.396,
+      "rattle_opt_us": 66.768,
+      "backport_us": 760.698,
+      "rattle_speedup": 43.43991133477115,
+      "backport_speedup": 3.8128087624786713,
+      "capture_pct": 75.51089980759649
+    },
+    "sum_medians": {
+      "orig_us": 5350.852,
+      "rattle_opt_us": 147.898,
+      "backport_us": 927.078,
+      "rattle_speedup": 36.1793398152781,
+      "backport_speedup": 5.771738731800345,
+      "capture_pct": 85.02427659364275
+    }
+  }
+}
