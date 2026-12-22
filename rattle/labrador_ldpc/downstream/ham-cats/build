@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$DIR/../../../.." && pwd)"
+WORK="$DIR/work"
+UPSTREAM="$ROOT/dsp_flow/labrador_ldpc/upstream"
+RATTLE_SO="$ROOT/prototypes/bazel-bin/labrador_ldpc/liblabrador_ldpc_rattle.so"
+CRATE_DIR="$WORK/ham-cats-0.3.1"
+
+if [[ ! -f "$RATTLE_SO" ]]; then
+    echo "ERROR: Proved Rattle library not found at $RATTLE_SO" >&2
+    exit 1
+fi
+
+"$DIR/fetch"
+
+mkdir -p "$WORK/lib" "$WORK/bin"
+cp -f "$RATTLE_SO" "$WORK/lib/liblabrador_ldpc_rattle.so"
+
+# Stage 4 isolated copies of upstream labrador-ldpc in work/ (NEVER touching upstream/)
+for arm in stock rattle backport profile; do
+    dst="$WORK/labrador-${arm}"
+    rm -rf "$dst"
+    cp -a "$UPSTREAM" "$dst"
+    rm -rf "$dst/.git" "$dst/target"
+    python3 "$DIR/adapters/patch_labrador.py" "$arm" "$dst" "$DIR/adapters" "$WORK/lib"
+done
+
+# Build 4 benchmark binaries (unmodified ham-cats + [patch.crates-io] per arm)
+for arm in stock rattle backport profile; do
+    arm_dir="$WORK/arm_${arm}"
+    mkdir -p "$arm_dir"
+    feat_flag=""
+    if [[ "$arm" == "profile" ]]; then
+        feat_flag="--features profile_arm"
+    fi
+    cat > "$arm_dir/Cargo.toml" <<EOF
+[package]
+name = "ham-cats-bench-${arm}"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "ham-cats-bench-${arm}"
+path = "../../bench_bin/src/main.rs"
+
+[features]
+profile_arm = []
+
+[dependencies]
+ham-cats = { path = "../ham-cats-0.3.1" }
+labrador-ldpc = "1.2.1"
+half = "2.3.1"
+
+[patch.crates-io]
+labrador-ldpc = { path = "../labrador-${arm}" }
+EOF
+
+    echo "=== Building arm: ${arm} ==="
+    extra_rustflags=""
+    if [[ "$arm" == "rattle" ]]; then
+        extra_rustflags="-C link-arg=-Wl,-rpath,$WORK/lib"
+    fi
+    RUSTFLAGS="$extra_rustflags" BENCH_ARM_NAME="$arm" cargo build --release \
+        --manifest-path "$arm_dir/Cargo.toml" \
+        --target-dir "$WORK/target_${arm}" \
+        $feat_flag
+
+    cp -f "$WORK/target_${arm}/release/ham-cats-bench-${arm}" "$WORK/bin/bench_${arm}"
+
+    # Save cargo tree provenance for auditability
+    cargo tree --manifest-path "$arm_dir/Cargo.toml" -i labrador-ldpc > "$WORK/cargo_tree_${arm}.txt"
+done
+
+echo "=== Verifying dynamic linkage (ldd) ==="
+for arm in stock rattle backport profile; do
+    echo "--- bench_${arm} ---"
+    ldd "$WORK/bin/bench_${arm}" | grep -E "labrador_ldpc|not found" || echo "(no labrador_ldpc shared lib)"
+done
+
+echo "=== Running labrador-ldpc upstream test suite across all arms ==="
+for arm in stock rattle backport profile; do
+    echo "--- labrador-ldpc tests (${arm}) ---"
+    cargo test --release \
+        --manifest-path "$WORK/labrador-${arm}/Cargo.toml" \
+        --target-dir "$WORK/target_test_labrador_${arm}"
+done
+
+echo "=== Running unmodified ham-cats test suite across all arms ==="
+for arm in stock rattle backport profile; do
+    echo "--- ham-cats tests (${arm}) ---"
+    extra_rustflags=""
+    if [[ "$arm" == "rattle" ]]; then
+        extra_rustflags="-C link-arg=-Wl,-rpath,$WORK/lib"
+    fi
+    RUSTFLAGS="$extra_rustflags" LD_LIBRARY_PATH="$WORK/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    cargo test --release \
+        --manifest-path "$CRATE_DIR/Cargo.toml" \
+        --target-dir "$WORK/target_test_ham_cats_${arm}" \
+        --config "patch.crates-io.labrador-ldpc.path=\"$WORK/labrador-${arm}\""
+done
+
+echo "Build and test verification complete."

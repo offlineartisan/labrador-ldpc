@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK="$DIR/work"
+
+if [[ ! -x "$WORK/bin/bench_stock" || ! -x "$WORK/bin/bench_rattle" || ! -x "$WORK/bin/bench_backport" || ! -x "$WORK/bin/bench_profile" ]]; then
+    echo "Binaries missing; running build first..."
+    "$DIR/build"
+fi
+
+python3 "$DIR/bench_ham_cats.py" --out "$DIR/results.json" "$@"
