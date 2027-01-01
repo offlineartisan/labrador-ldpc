@@ -859,4 +859,23 @@ mod tests {
             assert_eq!(&txcode[..], &output[..txcode.len()]);
         }
     }
+
+    #[test]
+    fn test_decode_ms_nonzero_working_area() {
+        for code in &CODES {
+            // A single flipped bit makes the all-zero codeword invalid.
+            let mut llrs = vec![1i8; code.n()];
+            llrs[code.n() - 1] = -1;
+            let mut working = vec![-1i8; code.decode_ms_working_len()];
+            let mut working_u8 = vec![0xff; code.decode_ms_working_u8_len()];
+            let mut output = vec![0xff; code.output_len()];
+
+            // Before any check messages arrive, only the input signs determine the output.
+            let mut expected = vec![0; code.output_len()];
+            code.llrs_to_hard(&llrs, &mut expected[..code.n() / 8]);
+            let result = code.decode_ms(&llrs, &mut output, &mut working, &mut working_u8, 1);
+            assert_eq!(result, (false, 1), "{:?}", code);
+            assert_eq!(output, expected, "{:?}", code);
+        }
+    }
 }
