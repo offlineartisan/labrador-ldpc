@@ -440,6 +440,72 @@ impl LDPCCode {
         }
     }
 
+    /// Visit the parity-check matrix as contiguous unit-stride runs `(check_start, var_start, len)`.
+    ///
+    /// Each run corresponds to the exact sequence of edges `(check_start + i, var_start + i)` for
+    /// `i in 0..len` in the same order produced by `iter_paritychecks()`.
+    #[inline]
+    pub(crate) fn for_each_parity_run<F>(self, mut f: F)
+        where F: FnMut(usize, usize, usize)
+    {
+        use self::compact_parity_checks::{HI, HP, THETA_K};
+
+        let m = self.submatrix_size();
+        let (prototype, phi): (&'static [[[u8; 11]; 4]; 3], &'static [[u16; 26]; 4]) = match self {
+            LDPCCode::TC128 => (&compact_parity_checks::TC128_H, &compact_parity_checks::PHI_J_K_M128),
+            LDPCCode::TC256 => (&compact_parity_checks::TC256_H, &compact_parity_checks::PHI_J_K_M128),
+            LDPCCode::TC512 => (&compact_parity_checks::TC512_H, &compact_parity_checks::PHI_J_K_M128),
+            LDPCCode::TM1280 => (&compact_parity_checks::TM_R45_H, &compact_parity_checks::PHI_J_K_M128),
+            LDPCCode::TM1536 => (&compact_parity_checks::TM_R23_H, &compact_parity_checks::PHI_J_K_M256),
+            LDPCCode::TM2048 => (&compact_parity_checks::TM_R12_H, &compact_parity_checks::PHI_J_K_M512),
+            LDPCCode::TM5120 => (&compact_parity_checks::TM_R45_H, &compact_parity_checks::PHI_J_K_M512),
+            LDPCCode::TM6144 => (&compact_parity_checks::TM_R23_H, &compact_parity_checks::PHI_J_K_M1024),
+            LDPCCode::TM8192 => (&compact_parity_checks::TM_R12_H, &compact_parity_checks::PHI_J_K_M2048),
+        };
+
+        let modm = m - 1;
+        let q = m >> 2;
+        let modq = q - 1;
+
+        for rowidx in 0..4 {
+            let row_base = rowidx * m;
+            for colidx in 0..11 {
+                let col_base = colidx * m;
+                for sub_mat_idx in 0..3 {
+                    let sub_mat = prototype[sub_mat_idx][rowidx][colidx];
+                    if sub_mat == 0 {
+                        break;
+                    }
+                    let val = (sub_mat & 0x3F) as usize;
+                    match sub_mat & (HP | HI) {
+                        HI => {
+                            let shift = val & modm;
+                            let split = m - shift;
+                            f(row_base, col_base + shift, split);
+                            if shift != 0 {
+                                f(row_base + split, col_base, shift);
+                            }
+                        },
+                        HP => {
+                            let theta = THETA_K[val] as usize;
+                            for quarter in 0..4 {
+                                let chk_base = row_base + quarter * q;
+                                let var_q_base = col_base + ((theta + quarter) & 3) * q;
+                                let phi_off = (phi[quarter][val] as usize) & modq;
+                                let split = q - phi_off;
+                                f(chk_base, var_q_base + phi_off, split);
+                                if phi_off != 0 {
+                                    f(chk_base + split, var_q_base, phi_off);
+                                }
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+            }
+        }
+    }
+
     /// Set up a ParityIter for a TC code
     fn iter_paritychecks_tc(self) -> ParityIter {
         let prototype = match self {
@@ -531,6 +597,21 @@ mod tests {
             }
             assert_eq!(count, code.paritycheck_sum() as usize);
             assert_eq!(crc, crc_results[idx]);
+        }
+    }
+
+    #[test]
+    fn test_for_each_parity_run_matches_iter() {
+        for &code in &CODES {
+            let expected: Vec<(usize, usize)> = code.iter_paritychecks().collect();
+            let mut from_runs = Vec::with_capacity(expected.len());
+            code.for_each_parity_run(|chk, var, len| {
+                assert!(len > 0);
+                for i in 0..len {
+                    from_runs.push((chk + i, var + i));
+                }
+            });
+            assert_eq!(from_runs, expected);
         }
     }
 }

@@ -85,6 +85,267 @@ impl DecodeFrom for f64 {
     #[inline] fn hard_bit(&self) -> bool { *self < 0.0 }
 }
 
+#[inline]
+fn hard_decode_va<T: DecodeFrom>(va: &[T], output: &mut [u8]) {
+    for o in output.iter_mut() {
+        *o = 0;
+    }
+    for (byte_idx, chunk) in va.chunks(8).enumerate() {
+        let mut byte = 0u8;
+        for (bit, val) in chunk.iter().enumerate() {
+            byte |= (val.hard_bit() as u8) << (7 - bit);
+        }
+        output[byte_idx] = byte;
+    }
+}
+
+#[inline(always)]
+fn update_mins<T: DecodeFrom>(av: T, m1: T, m2: T) -> (T, T) {
+    let lt1 = av < m1;
+    let lt2 = av < m2;
+    let m2_else = if lt2 { av } else { m2 };
+    let new_m1 = if lt1 { av } else { m1 };
+    let new_m2 = if lt1 { m1 } else { m2_else };
+    (new_m1, new_m2)
+}
+
+#[inline]
+fn ms_v2c_init_run<T: DecodeFrom>(
+    v: &mut [T],
+    va: &[T],
+    min1: &mut [T],
+    min2: &mut [T],
+    ui_sgns: &mut [u8],
+    parities: &mut [u8],
+    chk_start: usize,
+) {
+    let len = v.len();
+    let head = ((8 - (chk_start & 7)) & 7).min(len);
+    let mut i = 0usize;
+
+    if head > 0 {
+        let byte_idx = chk_start >> 3;
+        let bit0 = chk_start & 7;
+        let mut bits = 0u8;
+        while i < head {
+            let va_val = va[i];
+            v[i] = va_val;
+            let (new_m1, new_m2) = update_mins(va_val.abs(), min1[i], min2[i]);
+            min1[i] = new_m1;
+            min2[i] = new_m2;
+            bits |= (va_val.hard_bit() as u8) << (bit0 + i);
+            i += 1;
+        }
+        ui_sgns[byte_idx] ^= bits;
+        parities[byte_idx] ^= bits;
+    }
+
+    let mut byte_idx = (chk_start + i) >> 3;
+    while i + 8 <= len {
+        let v_c = &mut v[i..i + 8];
+        let va_c = &va[i..i + 8];
+        let m1_c = &mut min1[i..i + 8];
+        let m2_c = &mut min2[i..i + 8];
+        let mut bits = 0u8;
+        for k in 0..8 {
+            let va_val = va_c[k];
+            v_c[k] = va_val;
+            let (new_m1, new_m2) = update_mins(va_val.abs(), m1_c[k], m2_c[k]);
+            m1_c[k] = new_m1;
+            m2_c[k] = new_m2;
+            bits |= (va_val.hard_bit() as u8) << k;
+        }
+        ui_sgns[byte_idx] ^= bits;
+        parities[byte_idx] ^= bits;
+        byte_idx += 1;
+        i += 8;
+    }
+
+    if i < len {
+        let mut bits = 0u8;
+        let mut bit = 0usize;
+        while i < len {
+            let va_val = va[i];
+            v[i] = va_val;
+            let (new_m1, new_m2) = update_mins(va_val.abs(), min1[i], min2[i]);
+            min1[i] = new_m1;
+            min2[i] = new_m2;
+            bits |= (va_val.hard_bit() as u8) << bit;
+            i += 1;
+            bit += 1;
+        }
+        ui_sgns[byte_idx] ^= bits;
+        parities[byte_idx] ^= bits;
+    }
+}
+
+#[inline]
+fn ms_c2v_run<T: DecodeFrom>(
+    u: &mut [T],
+    v: &[T],
+    min1: &[T],
+    min2: &[T],
+    va: &mut [T],
+    ui_sgns: &[u8],
+    chk_start: usize,
+) {
+    let len = u.len();
+    let head = ((8 - (chk_start & 7)) & 7).min(len);
+    let mut i = 0usize;
+
+    if head > 0 {
+        let sgn_byte = ui_sgns[chk_start >> 3];
+        let bit0 = chk_start & 7;
+        while i < head {
+            let v_val = v[i];
+            let m1 = min1[i];
+            let m2 = min2[i];
+            let mag = if v_val.abs() == m1 { m2 } else { m1 };
+            let check_neg = ((sgn_byte >> (bit0 + i)) & 1) != 0;
+            let u_val = if check_neg != v_val.hard_bit() { -mag } else { mag };
+            u[i] = u_val;
+            va[i] = va[i].saturating_add(u_val);
+            i += 1;
+        }
+    }
+
+    let mut byte_idx = (chk_start + i) >> 3;
+    while i + 8 <= len {
+        let sgn_byte = ui_sgns[byte_idx];
+        byte_idx += 1;
+        let u_c = &mut u[i..i + 8];
+        let v_c = &v[i..i + 8];
+        let m1_c = &min1[i..i + 8];
+        let m2_c = &min2[i..i + 8];
+        let va_c = &mut va[i..i + 8];
+        for k in 0..8 {
+            let v_val = v_c[k];
+            let m1 = m1_c[k];
+            let m2 = m2_c[k];
+            let mag = if v_val.abs() == m1 { m2 } else { m1 };
+            let check_neg = ((sgn_byte >> k) & 1) != 0;
+            let u_val = if check_neg != v_val.hard_bit() { -mag } else { mag };
+            u_c[k] = u_val;
+            va_c[k] = va_c[k].saturating_add(u_val);
+        }
+        i += 8;
+    }
+
+    if i < len {
+        let sgn_byte = ui_sgns[byte_idx];
+        let mut bit = 0usize;
+        while i < len {
+            let v_val = v[i];
+            let m1 = min1[i];
+            let m2 = min2[i];
+            let mag = if v_val.abs() == m1 { m2 } else { m1 };
+            let check_neg = ((sgn_byte >> bit) & 1) != 0;
+            let u_val = if check_neg != v_val.hard_bit() { -mag } else { mag };
+            u[i] = u_val;
+            va[i] = va[i].saturating_add(u_val);
+            i += 1;
+            bit += 1;
+        }
+    }
+}
+
+#[inline]
+fn ms_v2c_run<T: DecodeFrom>(
+    u: &[T],
+    v: &mut [T],
+    va: &[T],
+    min1: &mut [T],
+    min2: &mut [T],
+    ui_sgns: &mut [u8],
+    parities: &mut [u8],
+    chk_start: usize,
+) {
+    let len = u.len();
+    let head = ((8 - (chk_start & 7)) & 7).min(len);
+    let mut i = 0usize;
+
+    if head > 0 {
+        let byte_idx = chk_start >> 3;
+        let bit0 = chk_start & 7;
+        let mut sgn_bits = 0u8;
+        let mut par_bits = 0u8;
+        while i < head {
+            let v_old = v[i];
+            let va_val = va[i];
+            let new_v_ai = va_val.saturating_sub(u[i]);
+            let keep = (new_v_ai.hard_bit() == v_old.hard_bit()) | (v_old == T::zero());
+            let v_new = if keep { new_v_ai } else { T::zero() };
+            v[i] = v_new;
+
+            let (new_m1, new_m2) = update_mins(v_new.abs(), min1[i], min2[i]);
+            min1[i] = new_m1;
+            min2[i] = new_m2;
+
+            let bit = bit0 + i;
+            sgn_bits |= (v_new.hard_bit() as u8) << bit;
+            par_bits |= (va_val.hard_bit() as u8) << bit;
+            i += 1;
+        }
+        ui_sgns[byte_idx] ^= sgn_bits;
+        parities[byte_idx] ^= par_bits;
+    }
+
+    let mut byte_idx = (chk_start + i) >> 3;
+    while i + 8 <= len {
+        let u_c = &u[i..i + 8];
+        let v_c = &mut v[i..i + 8];
+        let va_c = &va[i..i + 8];
+        let m1_c = &mut min1[i..i + 8];
+        let m2_c = &mut min2[i..i + 8];
+        let mut sgn_bits = 0u8;
+        let mut par_bits = 0u8;
+        for k in 0..8 {
+            let v_old = v_c[k];
+            let va_val = va_c[k];
+            let new_v_ai = va_val.saturating_sub(u_c[k]);
+            let keep = (new_v_ai.hard_bit() == v_old.hard_bit()) | (v_old == T::zero());
+            let v_new = if keep { new_v_ai } else { T::zero() };
+            v_c[k] = v_new;
+
+            let (new_m1, new_m2) = update_mins(v_new.abs(), m1_c[k], m2_c[k]);
+            m1_c[k] = new_m1;
+            m2_c[k] = new_m2;
+
+            sgn_bits |= (v_new.hard_bit() as u8) << k;
+            par_bits |= (va_val.hard_bit() as u8) << k;
+        }
+        ui_sgns[byte_idx] ^= sgn_bits;
+        parities[byte_idx] ^= par_bits;
+        byte_idx += 1;
+        i += 8;
+    }
+
+    if i < len {
+        let mut sgn_bits = 0u8;
+        let mut par_bits = 0u8;
+        let mut bit = 0usize;
+        while i < len {
+            let v_old = v[i];
+            let va_val = va[i];
+            let new_v_ai = va_val.saturating_sub(u[i]);
+            let keep = (new_v_ai.hard_bit() == v_old.hard_bit()) | (v_old == T::zero());
+            let v_new = if keep { new_v_ai } else { T::zero() };
+            v[i] = v_new;
+
+            let (new_m1, new_m2) = update_mins(v_new.abs(), min1[i], min2[i]);
+            min1[i] = new_m1;
+            min2[i] = new_m2;
+
+            sgn_bits |= (v_new.hard_bit() as u8) << bit;
+            par_bits |= (va_val.hard_bit() as u8) << bit;
+            i += 1;
+            bit += 1;
+        }
+        ui_sgns[byte_idx] ^= sgn_bits;
+        parities[byte_idx] ^= par_bits;
+    }
+}
+
 impl LDPCCode {
 
     /// Get the length of [u8] required for the working area of `decode_bf`.
@@ -266,22 +527,29 @@ impl LDPCCode {
             for v in &mut working[..] { *v = 0 }
 
             // Calculate the parity of each parity check
-            for (check, var) in self.iter_paritychecks() {
-                if output[var/8] >> (7-(var%8)) & 1 == 1 {
-                    working[check] ^= 0x80;
+            self.for_each_parity_run(|chk, var, len| {
+                let w_chk = &mut working[chk..chk + len];
+                for i in 0..len {
+                    let v = var + i;
+                    let bit = (output[v >> 3] >> (7 - (v & 7))) & 1;
+                    w_chk[i] ^= bit << 7;
                 }
-            }
+            });
 
             // Count how many parity violations each variable is associated with
-            let mut max_violations = 0;
-            for (check, var) in self.iter_paritychecks() {
-                if working[check] & 0x80 == 0x80 {
+            self.for_each_parity_run(|chk, var, len| {
+                for i in 0..len {
                     // Unless we have more than 127 checks for a single variable, this
                     // can't overflow into the parity bit. And we don't have that.
-                    working[var] += 1;
-                    if working[var] & 0x7F > max_violations {
-                        max_violations = working[var] & 0x7F;
-                    }
+                    working[var + i] += working[chk + i] >> 7;
+                }
+            });
+
+            let mut max_violations = 0u8;
+            for &w in working.iter() {
+                let v = w & 0x7F;
+                if v > max_violations {
+                    max_violations = v;
                 }
             }
 
@@ -362,115 +630,109 @@ impl LDPCCode {
         // parity equations, until using it to write the decoded output on completion.
         let parities = output;
 
+        if maxiters == 0 {
+            for o in parities.iter_mut() { *o = 0 }
+            return (false, 0);
+        }
+
         // Rename working_u8 to ui_sgns.
         // It will be used to accumulate products of signs of each check's incoming messages.
         let ui_sgns = working_u8;
-        for x in &mut ui_sgns[..] { *x = 0 }
 
         // Split up the working area.
         // `u` contains check-to-variable messages, `v` contains variable-to-check messages,
         // `va` contains the marginal a posteriori LLRs for each variable, `ui_min*` tracks the
         // smallest and second-smallest variable-to-check message for each check.
-        for w in &mut working[..] { *w = T::zero() }
         let (u, working)        = working.split_at_mut(self.paritycheck_sum() as usize);
         let (v, working)        = working.split_at_mut(self.paritycheck_sum() as usize);
         let (va, working)       = working.split_at_mut(n + p);
         let (ui_min1, ui_min2)  = working.split_at_mut(n + p - k);
 
-        for iter in 0..maxiters {
+        // Iteration 0: initial messages `u` and `v` are conceptually zero, so check-to-variable
+        // accumulation is a no-op and variable-to-check sets `v[idx] = va[var]` directly.
+        // This overwrites all of `v`, `va`, `ui_min1`, `ui_min2`, `ui_sgns`, and `parities`
+        // without needing to pre-zero the entire `working` slice.
+        va[..n].copy_from_slice(llrs);
+        for x in &mut va[n..] { *x = T::zero() }
+        for x in ui_min1.iter_mut() { *x = T::maxval() }
+        for x in ui_min2.iter_mut() { *x = T::maxval() }
+        for x in ui_sgns.iter_mut() { *x = 0 }
+        for x in parities.iter_mut() { *x = 0 }
+
+        {
+            let mut idx = 0usize;
+            self.for_each_parity_run(|check, var, len| {
+                ms_v2c_init_run(
+                    &mut v[idx..idx + len],
+                    &va[var..var + len],
+                    &mut ui_min1[check..check + len],
+                    &mut ui_min2[check..check + len],
+                    ui_sgns,
+                    parities,
+                    check,
+                );
+                idx += len;
+            });
+        }
+
+        if parities.iter().all(|&x| x == 0) {
+            hard_decode_va(va, parities);
+            return (true, 0);
+        }
+
+        for iter in 1..maxiters {
             // Initialise the marginals to the input LLRs (and to 0 for punctured bits).
-            va[..llrs.len()].copy_from_slice(llrs);
-            for x in &mut va[llrs.len()..] { *x = T::zero() }
+            va[..n].copy_from_slice(llrs);
+            for x in &mut va[n..] { *x = T::zero() }
 
-            // You'd think .enumerate() would be sensible, but actually it prevents
-            // inlining the iterator's next() method, which leads to a big performance hit.
-            let mut idx = 0;
-            for (check, var) in self.iter_paritychecks() {
-                // If this variable-to-check message equals the minimum of all messages to this
-                // check, use the second-minimum to obtain the minimum-excluding-this-variable.
-                if v[idx].abs() == ui_min1[check] {
-                    u[idx] = ui_min2[check];
-                } else {
-                    u[idx] = ui_min1[check];
-                }
-
-                // When the product of all incoming signs was -1, negate `u`.
-                if ui_sgns[check/8] >> (check%8) & 1 == 1 {
-                    u[idx] = -u[idx];
-                }
-
-                // Remove the effect of the sign of this variable's message to this check node.
-                if v[idx].hard_bit() {
-                    u[idx] = -u[idx];
-                }
-
-                // Accumulate with all incoming messages to this variable.
-                va[var] = va[var].saturating_add(u[idx]);
-
-                idx += 1;
+            // Check-to-variable update over contiguous parity-check runs.
+            {
+                let mut idx = 0usize;
+                self.for_each_parity_run(|check, var, len| {
+                    ms_c2v_run(
+                        &mut u[idx..idx + len],
+                        &v[idx..idx + len],
+                        &ui_min1[check..check + len],
+                        &ui_min2[check..check + len],
+                        &mut va[var..var + len],
+                        ui_sgns,
+                        check,
+                    );
+                    idx += len;
+                });
             }
 
             // Compute variable-to-check messages `v`.
-            for x in &mut ui_min1[..] { *x = T::maxval() }
-            for x in &mut ui_min2[..] { *x = T::maxval() }
-            for x in &mut ui_sgns[..] { *x = 0 }
-            for x in &mut parities[..] { *x = 0 }
-            idx = 0;
-            for (check, var) in self.iter_paritychecks() {
-                // Compute new `v`, with self-correcting behaviour.
-                let new_v_ai = va[var].saturating_sub(u[idx]);
-                if new_v_ai.hard_bit() == v[idx].hard_bit() || v[idx] == T::zero() {
-                    v[idx] = new_v_ai;
-                } else {
-                    v[idx] = T::zero();
-                }
-
-                // Track the smallest and second-smallest abs(variable-to-check) messages.
-                // These may be the same if two messages have identical magnitude.
-                if v[idx].abs() < ui_min1[check] {
-                    ui_min2[check] = ui_min1[check];
-                    ui_min1[check] = v[idx].abs();
-                } else if v[idx].abs() < ui_min2[check] {
-                    ui_min2[check] = v[idx].abs();
-                }
-
-                // Accumulate product of signs of variable-to-check messages, with a set
-                // bit meaning the product is negative.
-                if v[idx].hard_bit() {
-                    ui_sgns[check/8] ^= 1<<(check%8);
-                }
-
-                // Accumulate output of each check's parity equation, used to detect
-                // when all parity checks are satisfied and thus decoding is complete.
-                if va[var].hard_bit() {
-                    parities[check/8] ^= 1<<(check%8);
-                }
-
-                idx += 1;
+            for x in ui_min1.iter_mut() { *x = T::maxval() }
+            for x in ui_min2.iter_mut() { *x = T::maxval() }
+            for x in ui_sgns.iter_mut() { *x = 0 }
+            for x in parities.iter_mut() { *x = 0 }
+            {
+                let mut idx = 0usize;
+                self.for_each_parity_run(|check, var, len| {
+                    ms_v2c_run(
+                        &u[idx..idx + len],
+                        &mut v[idx..idx + len],
+                        &va[var..var + len],
+                        &mut ui_min1[check..check + len],
+                        &mut ui_min2[check..check + len],
+                        ui_sgns,
+                        parities,
+                        check,
+                    );
+                    idx += len;
+                });
             }
 
             // Check parity equations. If none are 1 then we have a valid codeword.
-            if *parities.iter().max().unwrap() == 0 {
-                // Hard decode marginals into the output.
-                let output = parities;
-                for o in &mut output[..] { *o = 0 }
-                for (var, &va) in va[0..(n+p)].iter().enumerate() {
-                    if va.hard_bit() {
-                        output[var/8] |= 1 << (7 - (var%8));
-                    }
-                }
+            if parities.iter().all(|&x| x == 0) {
+                hard_decode_va(va, parities);
                 return (true, iter);
             }
         }
 
         // If we failed to find a codeword, at least hard decode the marginals into the output.
-        let output = parities;
-        for o in &mut output[..] { *o = 0 }
-        for (var, &va) in va[0..(n+p)].iter().enumerate() {
-            if va.hard_bit() {
-                output[var/8] |= 1 << (7 - (var%8));
-            }
-        }
+        hard_decode_va(va, parities);
         (false, maxiters)
     }
 
@@ -695,6 +957,87 @@ mod tests {
 
             assert!(success);
             assert_eq!(&txcode[..], &output[..txcode.len()]);
+        }
+    }
+
+    #[test]
+    fn test_decode_ms_dirty_working_and_edge_cases() {
+        for &code in &CODES {
+            let txdata: Vec<u8> = (0..code.k() / 8)
+                .map(|i| (i.wrapping_mul(37) ^ 0x5A) as u8)
+                .collect();
+            let mut txcode = vec![0u8; code.n() / 8];
+            code.copy_encode(&txdata, &mut txcode);
+
+            // 0-error codeword (tests iter == 0 early exit on unpunctured TC codes)
+            let mut clean_i16 = vec![0i16; code.n()];
+            code.hard_to_llrs(&txcode, &mut clean_i16);
+            for x in clean_i16.iter_mut() {
+                *x *= 16;
+            }
+
+            // Noisy codeword with multi-bit errors & varying magnitudes (tests multi-iter
+            // min1/min2 updates, self-correction, and byte-unaligned runs)
+            let mut rxcode = txcode.clone();
+            rxcode[0] ^= 0b1010_1000;
+            let last = rxcode.len() - 1;
+            rxcode[last] ^= 0x05;
+
+            let mut llrs_i8 = vec![0i8; code.n()];
+            let mut llrs_i16 = vec![0i16; code.n()];
+            let mut llrs_f32 = vec![0f32; code.n()];
+            for i in 0..code.n() {
+                let bit = (rxcode[i / 8] >> (7 - (i % 8))) & 1;
+                let mag_i8 = if i >= 8 && i + 8 < code.n() && i % 17 == 0 {
+                    if bit == 1 { -128i8 } else { 127i8 }
+                } else {
+                    let m = ((i % 7) as i8 + 1) * 4;
+                    if bit == 1 { -m } else { m }
+                };
+                llrs_i8[i] = mag_i8;
+                llrs_i16[i] = (mag_i8 as i16) * 8;
+                llrs_f32[i] = (mag_i8 as f32) * 0.25;
+            }
+
+            // Dirty buffers with non-zero garbage and NaN for f32
+            let mut w_i8 = vec![-77i8; code.decode_ms_working_len()];
+            let mut w_i16 = vec![-12345i16; code.decode_ms_working_len()];
+            let mut w_f32 = vec![0.0f32 / 0.0f32; code.decode_ms_working_len()];
+            let mut wu8 = vec![0xFFu8; code.decode_ms_working_u8_len()];
+            let mut out = vec![0xAAu8; code.output_len()];
+
+            // maxiters == 0 must zero output and return (false, 0)
+            let (ok0, it0) = code.decode_ms(&llrs_i16, &mut out, &mut w_i16, &mut wu8, 0);
+            assert!(!ok0 && it0 == 0);
+            assert!(out.iter().all(|&b| b == 0));
+
+            // maxiters == 1 with dirty working buffers must hard-decode without stale reads
+            for x in w_i16.iter_mut() { *x = 23456; }
+            for x in wu8.iter_mut() { *x = 0xAA; }
+            let (ok1, it1) = code.decode_ms(&clean_i16, &mut out, &mut w_i16, &mut wu8, 1);
+            if code.punctured_bits() == 0 {
+                assert!(ok1 && it1 == 0);
+                assert_eq!(&txcode[..], &out[..txcode.len()]);
+            } else {
+                assert!(!ok1 && it1 == 1);
+                assert_eq!(&txcode[..], &out[..txcode.len()]);
+            }
+
+            // Multi-iteration convergence on i8, i16, and f32 with dirty buffers
+            let (ok_i8, it_i8) = code.decode_ms(&llrs_i8, &mut out, &mut w_i8, &mut wu8, 50);
+            assert!(ok_i8 && it_i8 >= 1);
+            assert_eq!(&txcode[..], &out[..txcode.len()]);
+
+            for x in w_i16.iter_mut() { *x = -9999; }
+            for x in wu8.iter_mut() { *x = 0xFF; }
+            let (ok_i16, it_i16) = code.decode_ms(&llrs_i16, &mut out, &mut w_i16, &mut wu8, 50);
+            assert!(ok_i16 && it_i16 >= 1);
+            assert_eq!(&txcode[..], &out[..txcode.len()]);
+
+            for x in wu8.iter_mut() { *x = 0xFF; }
+            let (ok_f32, it_f32) = code.decode_ms(&llrs_f32, &mut out, &mut w_f32, &mut wu8, 50);
+            assert!(ok_f32 && it_f32 >= 1);
+            assert_eq!(&txcode[..], &out[..txcode.len()]);
         }
     }
 }

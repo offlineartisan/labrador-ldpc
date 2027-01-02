@@ -38,46 +38,103 @@ pub trait EncodeInto {
     fn bitlength() -> usize;
 }
 
-impl EncodeInto for u8 {
-    fn encode_parity(code: &LDPCCode, data: &[Self], parity: &mut [Self]) {
-        let k = code.k();
-        let r = code.n() - code.k();
-        let b = code.circulant_size();
-        let gc = code.compact_generator();
-        let row_len = r/64;
+const MAX_PARITY_U64S: usize = 64;
+#[inline]
+fn rotate_parity_blocks(parity: &mut [u64], b: usize) {
+    match b {
+        512 => {
+            for blk in parity.chunks_exact_mut(8) {
+                let first_msb = blk[0] >> 63;
+                blk[0] = (blk[0] << 1) | (blk[1] >> 63);
+                blk[1] = (blk[1] << 1) | (blk[2] >> 63);
+                blk[2] = (blk[2] << 1) | (blk[3] >> 63);
+                blk[3] = (blk[3] << 1) | (blk[4] >> 63);
+                blk[4] = (blk[4] << 1) | (blk[5] >> 63);
+                blk[5] = (blk[5] << 1) | (blk[6] >> 63);
+                blk[6] = (blk[6] << 1) | (blk[7] >> 63);
+                blk[7] = (blk[7] << 1) | first_msb;
+            }
+        }
+        256 => {
+            for blk in parity.chunks_exact_mut(4) {
+                let first_msb = blk[0] >> 63;
+                blk[0] = (blk[0] << 1) | (blk[1] >> 63);
+                blk[1] = (blk[1] << 1) | (blk[2] >> 63);
+                blk[2] = (blk[2] << 1) | (blk[3] >> 63);
+                blk[3] = (blk[3] << 1) | first_msb;
+            }
+        }
+        128 => {
+            for blk in parity.chunks_exact_mut(2) {
+                let first_msb = blk[0] >> 63;
+                blk[0] = (blk[0] << 1) | (blk[1] >> 63);
+                blk[1] = (blk[1] << 1) | first_msb;
+            }
+        }
+        64 => {
+            for x in parity.iter_mut() {
+                *x = x.rotate_left(1);
+            }
+        }
+        32 => {
+            for x in parity.iter_mut() {
+                let v = *x;
+                *x = ((v & 0x7FFF_FFFF_7FFF_FFFF) << 1) | ((v & 0x8000_0000_8000_0000) >> 31);
+            }
+        }
+        16 => {
+            for x in parity.iter_mut() {
+                let v = *x;
+                *x = ((v & 0x7FFF_7FFF_7FFF_7FFF) << 1) | ((v & 0x8000_8000_8000_8000) >> 15);
+            }
+        }
+        _ => unreachable!(),
+    }
+}
 
-        for x in parity.iter_mut() { *x = 0; }
+#[inline]
+fn encode_parity_u64(code: &LDPCCode, data: &[u8], parity: &mut [u64]) {
+    let k = code.k();
+    let r = code.n() - k;
+    let b = code.circulant_size();
+    let gc = code.compact_generator();
+    let row_len = r / 64;
+    let crows = k / b;
+    let byte_stride = b / 8;
+    let parity = &mut parity[..row_len];
 
-        // For each rotation of the generator circulants
-        for offset in 0..b {
-            // For each row of circulants
-            for crow in 0..k/b {
-                // Data bit (row of full generator matrix)
-                let bit = crow*b + offset;
-                if data[bit/8] >> (7-(bit%8)) & 1 == 1 {
-                    // If bit is set, XOR the generator constant in
-                    for (idx, circ) in gc[crow*row_len..(crow+1)*row_len].iter().enumerate() {
-                        parity[idx*8 + 7] ^= (*circ >>  0) as u8;
-                        parity[idx*8 + 6] ^= (*circ >>  8) as u8;
-                        parity[idx*8 + 5] ^= (*circ >> 16) as u8;
-                        parity[idx*8 + 4] ^= (*circ >> 24) as u8;
-                        parity[idx*8 + 3] ^= (*circ >> 32) as u8;
-                        parity[idx*8 + 2] ^= (*circ >> 40) as u8;
-                        parity[idx*8 + 1] ^= (*circ >> 48) as u8;
-                        parity[idx*8 + 0] ^= (*circ >> 56) as u8;
+    for x in parity.iter_mut() {
+        *x = 0;
+    }
+
+    // For each rotation of the generator circulants
+    for byte_off in 0..byte_stride {
+        for bit_shift in (0..8).rev() {
+            let mut base = byte_off;
+            for crow in 0..crows {
+                if ((data[base] >> bit_shift) & 1) != 0 {
+                    let g = &gc[crow * row_len..(crow + 1) * row_len];
+                    for (p, &circ) in parity.iter_mut().zip(g.iter()) {
+                        *p ^= circ;
                     }
                 }
+                base += byte_stride;
             }
+
             // Now simulate the right-rotation of the generator by left-rotating the parity
-            for block in 0..r/b {
-                let parityblock = &mut parity[block*b/8 .. (block+1)*b/8];
-                let mut carry = parityblock[0] >> 7;
-                for x in parityblock.iter_mut().rev() {
-                    let c = *x >> 7;
-                    *x = (*x<<1) | carry;
-                    carry = c;
-                }
-            }
+            rotate_parity_blocks(parity, b);
+        }
+    }
+}
+
+impl EncodeInto for u8 {
+    fn encode_parity(code: &LDPCCode, data: &[Self], parity: &mut [Self]) {
+        let row_len = (code.n() - code.k()) / 64;
+        let mut acc = [0u64; MAX_PARITY_U64S];
+        let acc = &mut acc[..row_len];
+        encode_parity_u64(code, data, acc);
+        for (dst, &word) in parity.chunks_mut(8).zip(acc.iter()) {
+            dst.copy_from_slice(&word.to_be_bytes());
         }
     }
 
@@ -106,56 +163,15 @@ impl EncodeInto for u8 {
 
 impl EncodeInto for u32 {
     fn encode_parity(code: &LDPCCode, data: &[Self], parity: &mut [Self]) {
-        let k = code.k();
-        let r = code.n() - code.k();
-        let b = code.circulant_size();
-        let gc = code.compact_generator();
-        let row_len = r / 64;
-
-        for x in parity.iter_mut() { *x = 0; }
-
+        let row_len = (code.n() - code.k()) / 64;
         // We treat data as a &[u8] so we bit-index it correctly despite endianness
         let data = unsafe { slice::from_raw_parts(data.as_ptr() as *const u8, data.len()*4) };
-
-        // For each rotation of the generator circulants
-        for offset in 0..b {
-            // For each row of circulants
-            for crow in 0..k/b {
-                // Data bit (row of full generator matrix)
-                let bit = crow*b + offset;
-                if data[bit/8] >> (7-(bit%8)) & 1 == 1 {
-                    // If bit is set, XOR the generator constant in
-                    for (idx, circ) in gc[crow*row_len..(crow+1)*row_len].iter().enumerate() {
-                        parity[idx*2 + 1] ^= (*circ >>  0) as u32;
-                        parity[idx*2 + 0] ^= (*circ >> 32) as u32;
-                    }
-                }
-            }
-            // Now simulate the right-rotation of the generator by left-rotating the parity
-            if b >= 32 {
-                for block in 0..r/b {
-                    let parityblock = &mut parity[block*b/32 .. (block+1)*b/32];
-                    let mut carry = parityblock[0] >> 31;
-                    for x in parityblock.iter_mut().rev() {
-                        let c = *x >> 31;
-                        *x = (*x<<1) | carry;
-                        carry = c;
-                    }
-                }
-            } else if b == 16 {
-                // For small blocks we must rotate inside each parity word instead
-                for x in parity.iter_mut() {
-                    let block1 = *x & 0xFFFF_0000;
-                    let block2 = *x & 0x0000_FFFF;
-                    *x =   (((block1<<1)|(block1>>15)) & 0xFFFF_0000)
-                        | (((block2<<1)|(block2>>15)) & 0x0000_FFFF);
-                }
-            }
-        }
-
-        // Need to compensate for endianness
-        for x in parity.iter_mut() {
-            *x = x.to_be();
+        let mut acc = [0u64; MAX_PARITY_U64S];
+        let acc = &mut acc[..row_len];
+        encode_parity_u64(code, data, acc);
+        for (dst, &word) in parity.chunks_mut(2).zip(acc.iter()) {
+            dst[0] = ((word >> 32) as u32).to_be();
+            dst[1] = (word as u32).to_be();
         }
     }
 
@@ -188,62 +204,9 @@ impl EncodeInto for u32 {
 
 impl EncodeInto for u64 {
     fn encode_parity(code: &LDPCCode, data: &[Self], parity: &mut [Self]) {
-        let k = code.k();
-        let r = code.n() - code.k();
-        let b = code.circulant_size();
-        let gc = code.compact_generator();
-        let row_len = r/64;
-
-        for x in parity.iter_mut() { *x = 0; }
-
         // We treat data as a &[u8] so we bit-index it correctly despite endianness
         let data = unsafe { slice::from_raw_parts(data.as_ptr() as *const u8, data.len()*8) };
-
-        // For each rotation of the generator circulants
-        for offset in 0..b {
-            // For each row of circulants
-            for crow in 0..k/b {
-                // Data bit (row of full generator matrix)
-                let bit = crow*b + offset;
-                if data[bit/8] >> (7-(bit%8)) & 1 == 1 {
-                    // If bit is set, XOR the generator constant in
-                    for (idx, circ) in gc[crow*row_len..(crow+1)*row_len].iter().enumerate() {
-                        parity[idx] ^= *circ;
-                    }
-                }
-            }
-            // Now simulate the right-rotation of the generator by left-rotating the parity
-            if b >= 64 {
-                for block in 0..r/b {
-                    let parityblock = &mut parity[block*b/64 .. (block+1)*b/64];
-                    let mut carry = parityblock[0] >> 63;
-                    for x in parityblock.iter_mut().rev() {
-                        let c = *x >> 63;
-                        *x = (*x<<1) | carry;
-                        carry = c;
-                    }
-                }
-            } else if b == 32 {
-                // For small blocks we must rotate inside each parity word instead
-                for x in parity.iter_mut() {
-                    let block1 = *x & 0xFFFFFFFF_00000000;
-                    let block2 = *x & 0x00000000_FFFFFFFF;
-                    *x =   (((block1<<1)|(block1>>31)) & 0xFFFFFFFF_00000000)
-                        | (((block2<<1)|(block2>>31)) & 0x00000000_FFFFFFFF);
-                }
-            } else if b == 16 {
-                for x in parity.iter_mut() {
-                    let block1 = *x & 0xFFFF_0000_0000_0000;
-                    let block2 = *x & 0x0000_FFFF_0000_0000;
-                    let block3 = *x & 0x0000_0000_FFFF_0000;
-                    let block4 = *x & 0x0000_0000_0000_FFFF;
-                    *x =   (((block1<<1)|(block1>>15)) & 0xFFFF_0000_0000_0000)
-                        | (((block2<<1)|(block2>>15)) & 0x0000_FFFF_0000_0000)
-                        | (((block3<<1)|(block3>>15)) & 0x0000_0000_FFFF_0000)
-                        | (((block4<<1)|(block4>>15)) & 0x0000_0000_0000_FFFF);
-                }
-            }
-        }
+        encode_parity_u64(code, data, parity);
 
         // Need to compensate for endianness
         for x in parity.iter_mut() {
@@ -524,5 +487,48 @@ mod tests {
                       0x86, 0x2F, 0x27, 0xB8, 0x9D, 0x00, 0xF4, 0x7E,
                       0x58, 0x77, 0x8C, 0x46, 0x31, 0x2B, 0x7E, 0xC1,
                       0xCB, 0x4A, 0x59, 0xFC, 0x44, 0xFA, 0xF8, 0x70]);
+    }
+
+    #[test]
+    fn test_encode_edge_patterns_and_dirty_parity() {
+        let codes = [
+            LDPCCode::TC128,  LDPCCode::TC256,  LDPCCode::TC512,
+            LDPCCode::TM1280, LDPCCode::TM1536, LDPCCode::TM2048,
+            LDPCCode::TM5120, LDPCCode::TM6144, LDPCCode::TM8192,
+        ];
+        for &code in &codes {
+            let k_bytes = code.k() / 8;
+            let mut single_bit = vec![0u8; k_bytes];
+            single_bit[0] = 0x80;
+            single_bit[k_bytes - 1] = 0x01;
+            let patterns = [
+                vec![0x00u8; k_bytes],
+                vec![0xFFu8; k_bytes],
+                single_bit,
+            ];
+            for pat in &patterns {
+                let mut b8 = vec![0xAAu8; code.n() / 8];
+                let r8 = code.copy_encode(pat, &mut b8).to_vec();
+
+                let mut b32 = vec![0x5555_5555u32; code.n() / 32];
+                let r32 = code.copy_encode(pat, &mut b32).to_vec();
+
+                let mut b64 = vec![0x5555_5555_5555_5555u64; code.n() / 64];
+                let r64 = code.copy_encode(pat, &mut b64).to_vec();
+
+                assert_eq!(&r8[..k_bytes], &pat[..]);
+                assert_eq!(r8, r32);
+                assert_eq!(r8, r64);
+
+                // For unpunctured TC codes, verify H * codeword == 0 (mod 2) directly.
+                if code.punctured_bits() == 0 {
+                    let mut syn = vec![0u8; code.n() - code.k()];
+                    for (chk, var) in code.iter_paritychecks() {
+                        syn[chk] ^= (r8[var / 8] >> (7 - (var % 8))) & 1;
+                    }
+                    assert!(syn.iter().all(|&s| s == 0));
+                }
+            }
+        }
     }
 }
